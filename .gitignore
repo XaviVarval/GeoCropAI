@@ -1,0 +1,56 @@
+# Local credentials and environment settings
+.env
+.env.*
+!.env.example
+/secrets/
+**/google_oauth_client.json
+**/gee_service_account.json
+**/*service-account*.json
+**/*service_account*.json
+*.pem
+*.key
+
+# Local datasets, model outputs, and private geospatial data
+/data/
+/datasets/
+/ground_truth/
+/modelos/
+/predicciones/
+/resultados/
+/stacks/
+*.pkl
+*.joblib
+*.onnx
+*.pt
+*.pth
+*.tif
+*.tiff
+*.gpkg
+*.shp
+*.shx
+*.dbf
+
+# Historical or generated material, not part of the active source baseline
+/legacy/
+/Bóveda GeocropAI/
+/graphify-out/
+/.archify/
+/logs/
+/tasks/
+/TRANSFERENCIA_2026-11-23/
+/GeoCropAI_Transferencia_2026-11-23.zip*
+
+# Local runtimes, dependencies, and generated files
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+/web/node_modules/
+/web/dist/
+/web/*.tsbuildinfo
+*.log
+.DS_Store
+Thumbs.db
