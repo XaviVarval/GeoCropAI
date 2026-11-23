@@ -1,0 +1,89 @@
+# Estado actual de GeoCropAI
+
+Actualizado: 2026-11-20
+
+## Producto
+
+GeoCrop Studio es la interfaz web principal. Docker Compose inicia la SPA React,
+la API FastAPI, PostgreSQL/PostGIS, el dashboard Streamlit auxiliar, MLflow,
+el conversor aislado `model-importer` y el bootstrap de datos/modelos.
+
+La plataforma se enfoca actualmente en detección de cerezo. GEE conserva el
+stack estacional Sentinel-2 de 50 bandas. El usuario puede cargar su propio CSV
+o GeoTIFF para entrenar y predecir.
+
+## Rutas vigentes
+
+- Interfaz: web/ y web/Dockerfile.
+- API y trabajos Studio: src/api/; entrada src/api/main.py.
+- GEE, OAuth, CSV y exportación Drive: src/data/gee_oauth.py,
+  src/data/gee_studio.py y src/data/gee_common.py.
+- Entrenamiento/predicción Studio: src/models/ y src/api/routes/studio.py.
+- Persistencia: Postgres/PostGIS, migraciones en db/ y volúmenes Docker.
+- Framework CLI complementario: entrypoints Python de raíz y módulos src/.
+- Framework vendorizado: geocropai_vendor/, ejecutado en subprocesos donde
+  corresponde.
+
+El detalle está en [PROJECT_MAP.md](PROJECT_MAP.md). Los historiales por sprint
+se preservan en `legacy/documentation/history/`; no sustituyen el mapa actual.
+
+## Orden de la raíz (2026-11-19)
+
+El código V1, respaldos, cachés, manuales, auditorías e historiales se
+consolidaron en la única carpeta física `legacy/`. Su subárbol Python se
+conserva porque las pruebas históricas y shadow importan el shim V1; API y
+dashboard montan esa ruta en solo lectura. Compose usa checkpoints archivados
+como semilla opcional al crear un volumen vacío. Datos, modelos, resultados,
+experimentos vigentes, la bóveda Obsidian y Graphify permanecen en sus
+ubicaciones.
+
+## Alcance vigente
+
+- Usuarios, proyectos, capas, datasets, modelos y trabajos en GeoCrop Studio.
+- Solicitud de CSV a Earth Engine y exportación del composite anual a Drive,
+  con salida automática o intento de un solo GeoTIFF COG.
+- OAuth por usuario; cada persona selecciona su proyecto Cloud de GEE.
+- La sección GEE incluye ayuda contextual sobre proyecto Cloud, audiencia OAuth,
+  test users, URL de retorno y carga opcional de un cliente OAuth propio.
+- Subida de CSV y GeoTIFF, mosaicos ZIP, entrenamiento y predicción raster.
+- Importación de modelos `.pkl` de confianza, convertidos sin red a un ZIP
+  portable antes de almacenarlos y utilizarlos.
+- Cancelación cooperativa de predicciones y borrado de predicciones terminadas
+  con sus resultados; las imágenes de entrada permanecen separadas.
+- Evaluación espacial de predicciones binarias con polígonos independientes:
+  etiqueta negativa concreta o agrupación explícita de todas las demás
+  etiquetas no vacías. El historial de evaluaciones terminadas se puede borrar
+  sin alterar predicciones ni capas.
+- Herramientas del mapa para medir distancia geodésica aproximada y seleccionar
+  entidades vectoriales mostrando sus atributos; el orden de capas admite
+  arrastrar y soltar además de los controles con flechas. El nombre visible de
+  una capa se puede editar desde su inspector sin renombrar el archivo fuente.
+- Drive entrega TIFF(s), no un ZIP. El usuario descarga el resultado y, si son
+  teselas, las comprime para cargarlas como mosaico; no existe importación
+  automática desde Drive.
+- Otras especies y detección forestal son líneas futuras, no contratos ya
+  implementados.
+
+## Conexión Google
+
+El procedimiento está en
+[GEE_GOOGLE_CLOUD_SETUP.md](guides/GEE_GOOGLE_CLOUD_SETUP.md). La URI local
+predeterminada es http://localhost:3000/; producción debe configurar su URI
+HTTPS real. El cliente OAuth Web no es una cuenta de servicio.
+
+## Auditoría de seguridad y desarrollo
+
+El estado del checkout y sus pendientes de operación están documentados en
+[auditoría de seguridad](security/SECURITY_AUDIT_2026-11.md),
+[auditoría de calidad/rendimiento](quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md)
+y [runbook](operations/OPERATIONS_RUNBOOK.md). Compose falla cerrado si no se
+definen `API_KEY` y `POSTGRES_PASSWORD`; el `.env` local ya fue configurado con
+ambas variables sin exponer sus valores y conserva permisos `0600`. El 2026-11-20
+se reconstruyeron y actualizaron API, dashboard, MLflow, model-importer y web;
+sus healthchecks están saludables. No fue necesario editar `.env` en esa
+actualización de dependencias. Los puertos host continúan enlazados a loopback.
+
+La documentación se organiza conforme a un baseline de requisitos, arquitectura,
+operación, calidad y seguridad, con la
+[matriz de alineación](standards/ISO_ALIGNMENT_MATRIX.md). Es alineación de
+ingeniería, no certificación ISO.

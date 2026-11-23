@@ -1,0 +1,307 @@
+networks:
+  cerezos_net:
+    driver: bridge
+
+volumes:
+  pgdata:
+  app_data:
+  app_models:
+  model_import_queue:
+  mlflow_data:
+
+services:
+  # ── GeoCrop Studio: workspace GIS web ──────────────────────────────────────
+  web:
+    build: ./web
+    ports:
+      # Si la web requiere acceso remoto, termina TLS y autenticación en un
+      # proxy frontal; este Nginx sirve HTTP sin TLS por sí mismo.
+      - "${GEOCROPAI_WEB_BIND_ADDRESS:-127.0.0.1}:3000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - cerezos_net
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ── Bootstrap de volúmenes desde el checkout local ─────────────────────────
+  # No reemplaza datos existentes. Permite retomar el proyecto con los
+  # datasets/modelos que ya están en la carpeta raíz sin copiarlos a la imagen.
+  bootstrap:
+    build: .
+    user: "0:0"
+    command: ["/app/docker/bootstrap_runtime.sh"]
+    volumes:
+      - app_data:/target/data
+      - app_models:/target/models
+      - mlflow_data:/target/mlflow
+      - ./data:/seed/data:ro
+      - ./modelos:/seed/modelos:ro
+      - ./resultados:/seed/resultados:ro
+      - ./legacy/backups/models_checkpoints/checkpoints:/seed/checkpoints:ro
+    networks:
+      - cerezos_net
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/bootstrap.done"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+    restart: "no"
+
+  # ── Base de datos PostGIS ──────────────────────────────────────────────────
+  db:
+    image: postgis/postgis:15-3.3
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cerezos_db}
+      POSTGRES_USER: ${POSTGRES_USER:-cerezos_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+    ports:
+      # Solo accesible desde el propio host (antes 0.0.0.0:5432, expuesto a
+      # toda la red local/externa) — api/dashboard usan la red interna
+      # cerezos_net y no necesitan este mapeo; se deja en 127.0.0.1 para
+      # seguir permitiendo conectar un cliente psql local si hace falta.
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Postgres ejecuta estos scripts automáticamente SOLO la primera vez
+      # que el volumen pgdata está vacío (nuevas instalaciones). Si ya tienes
+      # un volumen pgdata existente, aplica la migración manualmente:
+      #   docker compose exec -T db psql -U $POSTGRES_USER -d $POSTGRES_DB < db/init/001_extensions_and_tables.sql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - cerezos_net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-cerezos_app} -d ${POSTGRES_DB:-cerezos_db}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  # ── MLflow Tracking Server ─────────────────────────────────────────────────
+  mlflow:
+    build: .
+    environment:
+      # GeoCrop solo usa Tracking; desactivar la API AI Gateway no utilizada.
+      MLFLOW_ENABLE_AI_GATEWAY: "false"
+    ports:
+      # Antes "5000:5000" (0.0.0.0): el tracking server de MLflow no tiene
+      # autenticación propia y quedaba expuesto a toda la red. api/dashboard
+      # lo alcanzan vía MLFLOW_TRACKING_URI=http://mlflow:5000 dentro de
+      # cerezos_net; 127.0.0.1 mantiene el acceso solo para depuración local.
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    networks:
+      - cerezos_net
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --default-artifact-root /mlflow/artifacts
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # mlflow tarda ~35-40s en empezar a escuchar — con 10s aquí, "docker
+      # compose up" podía marcarlo "unhealthy" antes de que arrancara.
+      start_period: 45s
+    restart: unless-stopped
+
+  # ── API REST ───────────────────────────────────────────────────────────────
+  api:
+    build: .
+    ports:
+      # El puerto interno sigue siendo 8000; el externo es configurable para
+      # convivir con otros proyectos locales que ya usen ese puerto.
+      - "127.0.0.1:${GEOCROPAI_API_PORT:-8001}:8000"
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-cerezos_db}
+      DB_USER: ${POSTGRES_USER:-cerezos_app}
+      DB_PASS: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      # Requerida por rutas protegidas del API (ver src/api/auth.py).
+      # Configúrala en .env; el instalador anterior fue archivado.
+      API_KEY: ${API_KEY:?Define API_KEY en .env}
+      GEOCROPAI_ADMIN_EMAIL: ${GEOCROPAI_ADMIN_EMAIL:-}
+      GEOCROPAI_ADMIN_PASSWORD: ${GEOCROPAI_ADMIN_PASSWORD:-}
+      GEOCROPAI_ADMIN_NAME: ${GEOCROPAI_ADMIN_NAME:-Administrador GeoCrop}
+      GEE_PROJECT_ID: ${GEE_PROJECT_ID:-}
+      GEE_SERVICE_ACCOUNT_EMAIL: ${GEE_SERVICE_ACCOUNT_EMAIL:-}
+      GEE_SERVICE_ACCOUNT_KEY_PATH: ${GEE_SERVICE_ACCOUNT_KEY_PATH:-/run/secrets/gee_service_account.json}
+      GEE_OAUTH_CLIENT_ID: ${GEE_OAUTH_CLIENT_ID:-}
+      GEE_OAUTH_CLIENT_SECRET: ${GEE_OAUTH_CLIENT_SECRET:-}
+      GEE_OAUTH_CLIENT_CONFIG_PATH: ${GEE_OAUTH_CLIENT_CONFIG_PATH:-/run/secrets/google_oauth_client.json}
+      GEE_OAUTH_REDIRECT_URI: ${GEE_OAUTH_REDIRECT_URI:-http://localhost:3000/}
+      GEE_OAUTH_TOKEN_KEY: ${GEE_OAUTH_TOKEN_KEY:-}
+      GEE_OAUTH_TOKEN_KEY_FILE: ${GEE_OAUTH_TOKEN_KEY_FILE:-/app/data/gee_oauth_token.key}
+      GEOCROPAI_WEB_ORIGIN: ${GEOCROPAI_WEB_ORIGIN:-http://localhost:3000}
+      GEOCROPAI_MAX_RASTER_UPLOAD_BYTES: ${GEOCROPAI_MAX_RASTER_UPLOAD_BYTES:-3221225472}
+      GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES: ${GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES:-2147483648}
+      GEOCROPAI_MAX_MOSAIC_UNCOMPRESSED_BYTES: ${GEOCROPAI_MAX_MOSAIC_UNCOMPRESSED_BYTES:-17179869184}
+      GEOCROPAI_MAX_SHAPEFILE_UNCOMPRESSED_BYTES: ${GEOCROPAI_MAX_SHAPEFILE_UNCOMPRESSED_BYTES:-536870912}
+      GEOCROPAI_MODEL_IMPORT_QUEUE_DIR: /app/model_import_queue
+      # Evita que Python escriba __pycache__ en el volumen montado: en Docker
+      # Desktop (especialmente en Windows) esas escrituras pueden disparar
+      # falsos positivos del watcher de archivos y reiniciar el proceso.
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Núcleos de CPU para entrenar Random Forest/XGBoost (ver .env.example);
+      # "-1" (por defecto si no está definida en .env) = todos los núcleos.
+      ML_N_JOBS: ${ML_N_JOBS:--1}
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src        # cambios locales visibles tras reiniciar el contenedor
+      - ./config:/app/config
+      - ./scripts:/app/scripts
+      # Framework GeoCropAI vendorizado (ver geocropai_vendor/config.py):
+      # se invoca siempre como subproceso aislado (scripts/geocropai_*.py),
+      # nunca importado dentro del proceso de uvicorn.
+      - ./geocropai_vendor:/app/geocropai_vendor
+      # Compatibilidad para pruebas históricas/shadow; no es parte del runtime V2.
+      - ./legacy:/app/legacy:ro
+      - app_data:/app/data
+      - app_models:/app/models
+      - model_import_queue:/app/model_import_queue
+      # JSON de la cuenta de servicio GEE (ver GEE_SERVICE_ACCOUNT_KEY_PATH en .env).
+      # Si no existe ./secrets/gee_service_account.json, esto no falla — el
+      # cliente de Earth Engine simplemente no podrá inicializarse y las
+      # funciones que dependen de GEE devolverán un error controlado.
+      - ./secrets:/run/secrets:ro
+    networks:
+      - cerezos_net
+    # NOTA: --reload deliberadamente deshabilitado. Estaba causando reinicios
+    # espurios del proceso (y pérdida de jobs en memoria) por falsos positivos
+    # del watcher de archivos sobre el volumen montado. Para desarrollo activo,
+    # reactivar manualmente con: --reload --reload-exclude '**/__pycache__/*'
+    command: >
+      uvicorn src.api.main:app
+      --host 0.0.0.0
+      --port 8000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # Conversor de .pkl sin red, secretos ni volúmenes de datos/modelos.
+  # El proceso supervisor usa capacidades mínimas para leer la cola y bajar
+  # privilegios antes de deserializar cualquier checkpoint.
+  model-importer:
+    build: .
+    user: "0:0"
+    command: ["python", "-m", "src.models.pickle_import_worker"]
+    environment:
+      GEOCROPAI_MODEL_IMPORT_QUEUE_DIR: /app/model_import_queue
+      PYTHONDONTWRITEBYTECODE: "1"
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=1g
+    volumes:
+      - model_import_queue:/app/model_import_queue
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    cpus: 2.0
+    pids_limit: 64
+    stop_grace_period: 2s
+    restart: unless-stopped
+
+  # ── Dashboard Streamlit ────────────────────────────────────────────────────
+  dashboard:
+    build: .
+    ports:
+      # Streamlit no tiene autenticación propia y conoce la API key. Mantener
+      # su puerto en loopback, incluso si la SPA se expone por un proxy.
+      - "127.0.0.1:8501:8501"
+    environment:
+      API_URL: http://api:8000
+      # El dashboard es el único cliente de /upload y /modelo — manda esta
+      # key en el header X-API-Key (ver src/dashboard/app.py).
+      API_KEY: ${API_KEY:?Define API_KEY en .env}
+      PYTHONDONTWRITEBYTECODE: "1"
+      # La Consola de métricas evalúa modelos dentro de ESTE contenedor
+      # (subproceso del CLI); respeta el mismo límite de núcleos que la API.
+      ML_N_JOBS: ${ML_N_JOBS:--1}
+      GEE_PROJECT_ID: ${GEE_PROJECT_ID:-}
+      GEE_SERVICE_ACCOUNT_EMAIL: ${GEE_SERVICE_ACCOUNT_EMAIL:-}
+      GEE_SERVICE_ACCOUNT_KEY_PATH: ${GEE_SERVICE_ACCOUNT_KEY_PATH:-/run/secrets/gee_service_account.json}
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src        # cambios locales visibles tras reiniciar el contenedor
+      - ./config:/app/config
+      - app_data:/app/data
+      # Solo lectura: la Consola de métricas del tab "Gestor de Modelos" corre
+      # scripts/model_metrics_cli.py como subproceso dentro de este mismo
+      # contenedor (evaluate/list/compare son operaciones de solo lectura;
+      # entrenar/promover/importar modelos se hacen vía la API, que sí tiene
+      # el volumen en modo lectura-escritura).
+      - app_models:/app/models:ro
+      # La Consola de métricas ejecuta scripts/model_metrics_cli.py como
+      # subproceso: se monta igual que ./src para que los cambios locales al
+      # CLI se vean sin reconstruir la imagen (la copia de COPY . . queda
+      # desactualizada apenas se edita el script).
+      - ./scripts:/app/scripts:ro
+      # La validación shadow antigua importa el shim V1 desde src/.
+      - ./legacy:/app/legacy:ro
+      - ./secrets:/run/secrets:ro
+    networks:
+      - cerezos_net
+    # fileWatcherType=none: el watcher de Streamlit reaccionaba a escrituras
+    # de __pycache__ en el volumen montado y re-ejecutaba el script cada
+    # pocos segundos, perdiendo el progreso del usuario (filtros, jobs en
+    # curso). Para ver cambios de código, reiniciar el contenedor manualmente.
+    # maxUploadSize=300 (MB): el tab "Importar modelo" del Gestor de Modelos
+    # sube archivos .pkl que pueden pesar >100 MB (ver Random Forest de
+    # producción, ~110 MB); el límite por defecto de Streamlit es 200 MB.
+    command: >
+      streamlit run src/dashboard/app.py
+      --server.port 8501
+      --server.address 0.0.0.0
+      --server.headless true
+      --server.fileWatcherType none
+      --server.runOnSave false
+      --server.maxUploadSize 300
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

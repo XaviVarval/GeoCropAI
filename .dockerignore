@@ -1,0 +1,42 @@
+# Secretos y credenciales locales
+.env
+.env.*
+secrets/
+.agents/
+.archify/
+.aws/
+.codex/
+
+# Datos y artefactos grandes: se inicializan mediante volúmenes en Compose.
+legacy/
+Bóveda GeocropAI/
+data/
+datasets/
+graphify-out/
+ground_truth/
+logs/
+modelos/
+resultados/
+stacks/
+
+# Documentación y material de desarrollo que no necesita la imagen runtime.
+docs/
+experiments/
+tests/
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+# Artefactos Python y tooling local
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.git/
+.gitignore
+
+# Archivos temporales del sistema
+.DS_Store
+Thumbs.db

@@ -1,0 +1,67 @@
+# ===========================================
+# Configuración de Modelos ML
+# ===========================================
+
+# --- Algoritmos disponibles (Gestor de Modelos) ---
+# 50 features: 7 bandas Sentinel-2 (B2,B3,B4,B5,B8,B11,B12) + 3 índices
+# (NDVI,NDRE,EVI) × 5 estaciones (inv,pre,flor,ver,oto). Ver src/data/gee_common.py.
+# Cada entrada corresponde a un `model_type` registrado en src/models/registry.py.
+models:
+  # Random Forest multitemporal (Fase 0, adaptado de modelo_Vargas)
+  random_forest:
+    n_estimators: 500
+    max_depth: null
+    min_samples_split: 2
+    min_samples_leaf: 1
+    random_state: 42
+
+  # XGBoost (gradient boosting) — alternativa a Random Forest
+  xgboost:
+    n_estimators: 500
+    max_depth: 6
+    learning_rate: 0.1
+    subsample: 0.8
+    colsample_bytree: 0.8
+    min_samples_leaf: 1
+    random_state: 42
+
+  catboost:
+    iterations: 500
+    depth: 6
+    learning_rate: 0.1
+    l2_leaf_reg: 3.0
+    random_state: 42
+
+  lightgbm:
+    n_estimators: 500
+    num_leaves: 31
+    max_depth: -1
+    learning_rate: 0.1
+    subsample: 0.8
+    colsample_bytree: 0.8
+    random_state: 42
+
+default_model_type: "random_forest"
+
+# --- Datos ---
+data:
+  train_split: 0.70
+  test_split: 0.30
+
+# --- Métricas ---
+metrics:
+  primary: "f1_score"
+  track:
+    - "accuracy"
+    - "precision"
+    - "recall"
+    - "f1_score"
+    - "roc_auc"
+  thresholds:
+    confidence: 0.5
+
+# --- Inferencia ---
+inference:
+  confidence_threshold: 0.5
+  model_path: "models/checkpoints/modelo_cerezo_rf.pkl"
+

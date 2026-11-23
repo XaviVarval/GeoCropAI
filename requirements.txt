@@ -1,0 +1,66 @@
+# ===========================================
+# Proyecto 2: Detección de Cerezos Satelital
+# ===========================================
+# Versiones fijadas (==) a partir de `pip freeze` dentro del contenedor `api`
+# ya construido, probado y verificado en producción (build reproducible;
+# antes todo usaba >=, lo que dejaba builds nuevos expuestos a romper
+# compatibilidad o traer CVEs de versiones futuras sin control). Para
+# actualizar deliberadamente: cambiar la versión aquí, reconstruir, correr
+# la suite de tests y validar el flujo end-to-end antes de mergear.
+
+# --- Core ML ---
+numpy==2.4.6
+pandas==2.3.3
+scikit-learn==1.9.0
+# GeoCrop ejecuta XGBoost en CPU; la variante CPU oficial evita traer CUDA/NCCL.
+xgboost-cpu==3.2.0
+catboost==1.2.8
+lightgbm==4.6.0
+scipy==1.17.1  # requerido por geocropai_vendor/spatial_processing_engine.py (morfología)
+
+# --- Geospatial ---
+rasterio==1.4.4
+geopandas==1.1.4
+shapely==2.1.2
+pyproj==3.7.2
+fiona==1.10.1
+
+# --- Image Processing ---
+Pillow==13.0.0
+
+# --- Satellite Data ---
+sentinelsat==1.2.1
+planetary-computer==1.0.0
+pystac-client==0.9.0
+earthengine-api==1.7.36
+
+# --- API ---
+fastapi==0.139.2
+uvicorn==0.51.0
+pydantic==2.13.4
+python-multipart==0.0.32
+sqlalchemy==2.0.51
+geoalchemy2==0.20.0
+psycopg2-binary==2.9.12
+passlib==1.7.4
+
+# --- Dashboard ---
+streamlit==1.67.0
+plotly==6.9.0
+folium==0.20.0
+streamlit-folium==0.27.2
+
+# --- Utilities ---
+pyyaml==6.0.3
+python-dotenv==1.2.2
+tqdm==4.69.0
+loguru==0.7.3
+httpx==0.28.1
+cryptography==50.0.2  # cifrado Fernet de refresh tokens Google por usuario
+
+# --- Testing ---
+pytest==9.1.1
+pytest-asyncio==1.4.0
+
+# --- MLOps ---
+mlflow==3.18.0
