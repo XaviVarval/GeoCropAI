@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, React
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
 import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
-import { ApiError, cancelGeeJob, cancelPrediction, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type User } from "./api";
+import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
 import GeeOAuthClientSettings from "./GeeOAuthClientSettings";
 import { buildNotificationFeed } from "./notifications";
 
@@ -55,12 +55,28 @@ function recordValue(value: unknown): Record<string, unknown> {
 }
 
 const DEFAULT_FEATURE_CONTRACT: GeeFeatureContract = "cerezo_sentinel2_50_v1";
+type DatasetFeatureContract = GeeFeatureContract | TesseraDatasetFeatureContract;
+
+function isTesseraDatasetFeatureContract(contract: DatasetFeatureContract): contract is TesseraDatasetFeatureContract {
+  return contract === "cerezo_tessera_v1_1_dclimate_2024_128_v1"
+    || contract === "cerezo_s2s1_tessera_v1_1_dclimate_2024_188_v1";
+}
 
 function FeatureContractSelect({ value, onChange }: { value: GeeFeatureContract; onChange: (value: GeeFeatureContract) => void }) {
   return <label className="gee-label">Perfil de imágenes<select value={value} onChange={(event) => onChange(event.target.value as GeeFeatureContract)}>
     <option value="cerezo_sentinel2_50_v1">Sentinel-2 · 50 variables</option>
     <option value="cerezo_sentinel2_sentinel1_60_v1">Sentinel-2 + Sentinel-1 · 60 variables (experimental)</option>
   </select><small>Usa el mismo perfil para el dataset y la imagen de predicción.{value === "cerezo_sentinel2_sentinel1_60_v1" ? " Perfil experimental: comprueba los resultados con referencias independientes; la equivalencia de píxeles entre CSV y TIFF aún no está validada." : ""}</small></label>;
+}
+
+function DatasetFeatureContractSelect({ value, onChange }: { value: DatasetFeatureContract; onChange: (value: DatasetFeatureContract) => void }) {
+  const isTessera = isTesseraDatasetFeatureContract(value);
+  return <label className="gee-label">Perfil de imágenes<select value={value} onChange={(event) => onChange(event.target.value as DatasetFeatureContract)}>
+    <option value="cerezo_sentinel2_50_v1">Sentinel-2 · 50 variables</option>
+    <option value="cerezo_sentinel2_sentinel1_60_v1">Sentinel-2 + Sentinel-1 · 60 variables (experimental)</option>
+    <option value="cerezo_tessera_v1_1_dclimate_2024_128_v1">TESSERA v1.1/dClimate · 128 embeddings (2024)</option>
+    <option value="cerezo_s2s1_tessera_v1_1_dclimate_2024_188_v1">Sentinel-2 + Sentinel-1 + TESSERA · 188 variables (2024)</option>
+  </select><small>{isTessera ? "TESSERA v1.1/dClimate usa embeddings anuales de 2024; el perfil combinado conserva 60 variables Sentinel y añade 128 embeddings." : <>Usa el mismo perfil para el dataset y la imagen de predicción.{value === "cerezo_sentinel2_sentinel1_60_v1" ? " Perfil experimental: comprueba los resultados con referencias independientes; la equivalencia de píxeles entre CSV y TIFF aún no está validada." : ""}</>}</small></label>;
 }
 
 function MulticlassReport({ metrics }: { metrics: Record<string, unknown> }) {
@@ -263,6 +279,7 @@ function measureLineMeters(points: AoiVertex[]): number {
 
 function geeJobTitle(job: Job): string {
   if (job.job_type === "gee_dataset_download") return "Creación de dataset CSV";
+  if (job.job_type === "tessera_dataset_generation") return "Creación de dataset de embeddings TESSERA";
   if (job.job_type === "gee_stack_drive_export") return job.parameters.feature_contract === "cerezo_sentinel2_sentinel1_60_v1" ? "Stack de 60 bandas a Drive" : job.parameters.feature_contract === DEFAULT_FEATURE_CONTRACT ? "Stack de 50 bandas a Drive" : "Stack de imágenes a Drive";
   return "Descarga histórica de stack Sentinel-2";
 }
@@ -1131,6 +1148,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [evaluationDeleteTarget, setEvaluationDeleteTarget] = useState<Job | null>(null);
   const [evaluationDeletingId, setEvaluationDeletingId] = useState<string | null>(null);
   const [predictionJob, setPredictionJob] = useState<Job | null>(null);
+  const [tesseraPreparationJob, setTesseraPreparationJob] = useState<Job | null>(null);
+  const [activeTesseraPreparationId, setActiveTesseraPreparationId] = useState<string | null>(null);
+  const [tesseraPreparationBusy, setTesseraPreparationBusy] = useState(false);
+  const [tesseraCancelBusy, setTesseraCancelBusy] = useState(false);
+  const [tesseraCoordinateConsent, setTesseraCoordinateConsent] = useState(false);
   const [predictionDeleteTarget, setPredictionDeleteTarget] = useState<Prediction | null>(null);
   const [predictionDeleting, setPredictionDeleting] = useState(false);
   const [trainingDatasetId, setTrainingDatasetId] = useState<number | null>(null);
@@ -1180,7 +1202,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [geeStackAssetId, setGeeStackAssetId] = useState("");
   const [geeStackBufferM, setGeeStackBufferM] = useState("0");
   const [geeStackFeatureContract, setGeeStackFeatureContract] = useState<GeeFeatureContract>(DEFAULT_FEATURE_CONTRACT);
-  const [geeDatasetFeatureContract, setGeeDatasetFeatureContract] = useState<GeeFeatureContract>(DEFAULT_FEATURE_CONTRACT);
+  const [geeDatasetFeatureContract, setGeeDatasetFeatureContract] = useState<DatasetFeatureContract>(DEFAULT_FEATURE_CONTRACT);
+  const [geeTesseraCoordinateConsent, setGeeTesseraCoordinateConsent] = useState(false);
   const [geeStackAssetInfo, setGeeStackAssetInfo] = useState<GeeAsset | null>(null);
   const [geeStackAssetBusy, setGeeStackAssetBusy] = useState(false);
   const [geeDrawnLayerId, setGeeDrawnLayerId] = useState<number | null>(null);
@@ -1300,6 +1323,12 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setActiveMapTool(null);
     setMeasurementPoints([]);
     setSelectedMapFeature(null);
+    setTesseraPreparationJob(null);
+    setActiveTesseraPreparationId(null);
+    setTesseraPreparationBusy(false);
+    setTesseraCancelBusy(false);
+    setTesseraCoordinateConsent(false);
+    setGeeTesseraCoordinateConsent(false);
     setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText("");
     if (!project) {
       setLayers([]); setLayerOrderIds([]); setDatasets([]); setImportedModels([]); setExperiments([]); setTrainingJobs({}); setActiveExperimentIds([]); setPredictions([]); setEvaluationJobs([]); setEvaluationPredictionId(""); setEvaluationReferenceLayerId(null); setEvaluationDeleteTarget(null); setLayerRenameTarget(null); setPredictionModelSelection(null); setPredictionThreshold("0.5"); setTrainingDatasetId(null); setPredictionLayerId(null);
@@ -1344,6 +1373,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         : items.find((item) => item.status === "succeeded" && item.probability_layer_id && item.summary.classification_mode !== "multiclass")?.id || "");
       const active = items.find((item) => ["queued", "running", "cancelling"].includes(item.status));
       if (active) setActivePredictionId(active.id);
+    }).catch((err) => setError(err.message));
+    listTesseraPreparations(auth.token, project.id).then((jobs) => {
+      const active = jobs.find((job) => ["queued", "running", "cancelling"].includes(job.status));
+      setTesseraPreparationJob(active || jobs[0] || null);
+      setActiveTesseraPreparationId(active?.id || null);
     }).catch((err) => setError(err.message));
     listModelEvaluations(auth.token, project.id).then(setEvaluationJobs).catch((err) => setError(err.message));
     getGeeStatus(auth.token, project.id).then((status) => {
@@ -1524,6 +1558,45 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     poll();
     return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
   }, [activePredictionId, auth.token, project]);
+
+  useEffect(() => {
+    if (!activeTesseraPreparationId || !project) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const current = await getJob(auth.token, activeTesseraPreparationId);
+        if (cancelled) return;
+        setTesseraPreparationJob((previous) => sameJobSnapshot(previous, current) ? previous : current);
+        if (["queued", "running", "cancelling"].includes(current.status)) {
+          timer = window.setTimeout(poll, 2500);
+          return;
+        }
+        setActiveTesseraPreparationId(null);
+        if (current.status === "succeeded") {
+          const layerId = Number(current.parameters.result_layer_id);
+          if (Number.isFinite(layerId) && layerId > 0) {
+            const items = await listLayers(auth.token, project.id);
+            if (cancelled) return;
+            setLayers(items);
+            const preparedLayer = items.find((layer) => layer.id === layerId);
+            if (preparedLayer) {
+              setPredictionLayerId(preparedLayer.id);
+              setSelectedLayerId(preparedLayer.id);
+              setActiveLayerIds((active) => [...new Set([...active, preparedLayer.id])]);
+              const bounds = getLayerBounds(preparedLayer);
+              if (bounds) setFitBounds(bounds);
+              loadRasterPreview(preparedLayer).catch((err) => setError(err.message));
+            }
+          }
+        }
+      } catch {
+        if (!cancelled) timer = window.setTimeout(poll, 5000);
+      }
+    };
+    poll();
+    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [activeTesseraPreparationId, auth.token, project]);
 
   useEffect(() => {
     if (!geeJobId) return;
@@ -1895,23 +1968,40 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   async function handleGeeDataset(event?: FormEvent) {
     event?.preventDefault();
     if (!project || (geeSourceType === "layer" ? !geeLayerId || !layers.some((layer) => layer.id === geeLayerId && layer.layer_type === "vector" && !isGeeAoiLayer(layer)) : !geeAssetId.trim())) return;
+    const tesseraProfile = isTesseraDatasetFeatureContract(geeDatasetFeatureContract);
+    if (tesseraProfile && !geeTesseraCoordinateConsent) return;
     setGeeBusy(true); setError("");
     try {
-      const job = await createGeeDataset(auth.token, project.id, {
+      const source = {
         ...(geeSourceType === "layer" ? { layer_id: geeLayerId! } : { asset_id: geeAssetId.trim() }),
-        reference_year: Number(geeReferenceYear),
-        feature_suffix: "23",
         cloud_filter: Number(geeCloudFilter),
         scale: Number(geeScale),
         points_per_feature: Number(geePointsPerFeature),
         label_property: geeLabelProperty.trim(),
         positive_label: geePositiveLabel.trim(),
         credential_mode: geeCredentialMode,
-        feature_contract: geeDatasetFeatureContract,
-      });
+      };
+      let job: Job;
+      if (tesseraProfile) {
+        setGeeTesseraCoordinateConsent(false);
+        job = await createTesseraDataset(auth.token, project.id, {
+          ...source,
+          feature_contract: geeDatasetFeatureContract,
+          reference_year: 2024,
+          feature_suffix: "23",
+          allow_coordinate_transfer: true,
+        });
+      } else {
+        job = await createGeeDataset(auth.token, project.id, {
+          ...source,
+          reference_year: Number(geeReferenceYear),
+          feature_suffix: "23",
+          feature_contract: geeDatasetFeatureContract,
+        });
+      }
       setGeeJob(job); setGeeJobs((items) => [job, ...items.filter((item) => item.id !== job.id)].slice(0, 10)); setGeeJobId(job.id);
-      if (geeDatasetFeatureContract !== DEFAULT_FEATURE_CONTRACT && job.parameters.feature_contract !== geeDatasetFeatureContract) setError("El servidor no confirmó el perfil Sentinel-2 + Sentinel-1 para este dataset. Revisa el trabajo antes de entrenar.");
-    } catch (err) { setError(err instanceof Error ? err.message : "No se pudo iniciar la creación del dataset GEE"); }
+      if (!tesseraProfile && geeDatasetFeatureContract !== DEFAULT_FEATURE_CONTRACT && job.parameters.feature_contract !== geeDatasetFeatureContract) setError("El servidor no confirmó el perfil Sentinel-2 + Sentinel-1 para este dataset. Revisa el trabajo antes de entrenar.");
+    } catch (err) { setError(err instanceof Error ? err.message : "No se pudo iniciar la creación del dataset"); }
     finally { setGeeBusy(false); }
   }
 
@@ -1957,6 +2047,45 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setActivePredictionId(created.id);
     } catch (err) { setError(err instanceof Error ? err.message : "No se pudo iniciar la predicción"); }
     finally { setPredictionBusy(false); }
+  }
+
+  async function handleTesseraPreparation() {
+    if (
+      !project || !predictionLayerId || !selectedPredictionArtifactId || !tesseraModelSelected
+      || !tesseraCoordinateConsent || tesseraPreparationBusy
+      || ["queued", "running", "cancelling"].includes(tesseraPreparationJob?.status || "")
+    ) return;
+    setTesseraPreparationBusy(true);
+    setError("");
+    try {
+      const job = await createTesseraPreparation(auth.token, project.id, {
+        input_layer_id: predictionLayerId,
+        model_artifact_id: selectedPredictionArtifactId,
+        allow_coordinate_transfer: true,
+      });
+      setTesseraPreparationJob(job);
+      setActiveTesseraPreparationId(job.id);
+      setTesseraCoordinateConsent(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo iniciar la preparación TESSERA");
+    } finally {
+      setTesseraPreparationBusy(false);
+    }
+  }
+
+  async function handleCancelTesseraPreparation() {
+    if (!tesseraPreparationJob || !["queued", "running", "cancelling"].includes(tesseraPreparationJob.status) || tesseraCancelBusy) return;
+    setTesseraCancelBusy(true);
+    setError("");
+    try {
+      const updated = await cancelJob(auth.token, tesseraPreparationJob.id);
+      setTesseraPreparationJob(updated);
+      if (!["queued", "running", "cancelling"].includes(updated.status)) setActiveTesseraPreparationId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo cancelar la preparación TESSERA");
+    } finally {
+      setTesseraCancelBusy(false);
+    }
   }
 
   async function handleCancelPrediction() {
@@ -2336,6 +2465,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [predictionModelKind, predictionModelId] = (predictionModelSelection || "").split(":", 2);
   const selectedPredictionExperiment = predictionModelKind === "experiment" ? experiments.find((item) => item.id === predictionModelId) : undefined;
   const selectedPredictionArtifact = predictionModelKind === "artifact" ? importedModels.find((item) => item.id === predictionModelId) : undefined;
+  const experimentFeatureContract = selectedPredictionExperiment?.parameters.feature_contract;
+  const selectedTesseraContract = (typeof experimentFeatureContract === "string" ? experimentFeatureContract : selectedPredictionArtifact?.feature_contract) || "";
+  const selectedPredictionArtifactId = selectedPredictionExperiment?.model_artifact_id || selectedPredictionArtifact?.id || "";
   const selectedPredictionIsMulticlass = selectedPredictionExperiment?.parameters.classification_mode === "multiclass" || selectedPredictionArtifact?.classification_mode === "multiclass";
   const latestPredictionIsMulticlass = latestPrediction ? isMulticlassPrediction(latestPrediction, layers, experiments, importedModels) : false;
   const eligibleEvaluationPredictions = predictions.filter((item) => item.status === "succeeded" && item.probability_layer_id && !isMulticlassPrediction(item, layers, experiments, importedModels));
@@ -2346,6 +2478,20 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     : Math.round(Math.min(1, Math.max(0, currentPredictionJob?.progress || 0)) * 100);
   const predictionStage = String(currentPredictionJob?.parameters.stage || (latestPrediction?.status === "queued" ? "Esperando inicio del proceso" : "Preparando la predicción"));
   const predictionInputLayer = layers.find((layer) => layer.id === predictionLayerId) || null;
+  const tesseraModelSelected = selectedTesseraContract.includes("tessera_v1_1_dclimate_2024");
+  const predictionRasterContract = String(predictionInputLayer?.metadata.feature_contract || "");
+  const expectedTesseraBandCount = selectedTesseraContract.endsWith("_188_v1") ? 188 : 128;
+  const predictionRasterIsTesseraReady = tesseraModelSelected
+    && predictionRasterContract === selectedTesseraContract
+    && Number(predictionInputLayer?.metadata.count) === expectedTesseraBandCount
+    && String(predictionInputLayer?.metadata.tessera_dataset_version) === "1.1-dclimate"
+    && Number(predictionInputLayer?.metadata.tessera_year) === 2024;
+  const tesseraPreparationInProgress = ["queued", "running", "cancelling"].includes(tesseraPreparationJob?.status || "");
+  const tesseraSourceBandCount = Number(predictionInputLayer?.metadata.count || 0);
+  const tesseraPreparationJobMatches = Boolean(tesseraPreparationJob
+    && tesseraPreparationJob.parameters.model_artifact_id === selectedPredictionArtifactId
+    && (Number(tesseraPreparationJob.parameters.input_layer_id) === predictionLayerId
+      || Number(tesseraPreparationJob.parameters.result_layer_id) === predictionLayerId));
   const predictionMosaicTileCount = predictionInputLayer ? mosaicTileCount(predictionInputLayer) : null;
   const geeLabelLayers = layers.filter((layer) => layer.layer_type === "vector" && !isGeeAoiLayer(layer));
   const geeAoiLayers = layers.filter(isGeeAoiLayer);
@@ -2354,7 +2500,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const geeStackLayerReady = geeLabelLayers.some((layer) => layer.id === geeStackLayerId);
   const geeStackSourceReady = geeStackSourceType === "asset" ? Boolean(geeStackAssetId.trim()) : geeStackSourceType === "drawn" ? geeDrawnLayerReady : geeStackLayerReady;
   const geeDatasetSourceReady = geeSourceType === "asset" ? Boolean(geeAssetId.trim()) : geeLayerReady;
-  const geeDatasetStatusJob = geeJob?.job_type === "gee_dataset_download" ? geeJob : geeJobs.find((job) => job.job_type === "gee_dataset_download") || null;
+  const datasetGenerationJobTypes = ["gee_dataset_download", "tessera_dataset_generation"];
+  const geeDatasetStatusJob = geeJob && datasetGenerationJobTypes.includes(geeJob.job_type) ? geeJob : geeJobs.find((job) => datasetGenerationJobTypes.includes(job.job_type)) || null;
   const geeStackStatusJob = geeJob?.job_type === "gee_stack_drive_export" ? geeJob : geeJobs.find((job) => job.job_type === "gee_stack_drive_export") || null;
   const activeGeeOperation = [geeJob, ...geeJobs].find((job) => job && ["queued", "running", "cancelling"].includes(job.status)) || null;
   const hasActiveGeeOperation = activeGeeOperation !== null;
@@ -2446,12 +2593,12 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <p className="dataset-builder-note">Genera muestras desde la fuente espacial indicada aquí. La conexión y permisos se configuran en “Google Earth Engine”. Para usar un dataset propio, selecciona “Subir CSV” arriba.</p>
               <div className="dataset-source-control">
                 <div className="training-label">Polígonos para el dataset <span>Usa polígonos con atributos de clase o especie.</span></div>
-                <label className="gee-label">Origen de los polígonos<select value={geeSourceType} onChange={(event) => { setGeeSourceType(event.target.value as "layer" | "asset"); setGeeAssetInfo(null); }}><option value="layer">SHP / ZIP o capa vectorial cargada</option><option value="asset">Asset de Earth Engine</option></select></label>
+                <label className="gee-label">Origen de los polígonos<select value={geeSourceType} onChange={(event) => { setGeeSourceType(event.target.value as "layer" | "asset"); setGeeAssetInfo(null); setGeeTesseraCoordinateConsent(false); }}><option value="layer">SHP / ZIP o capa vectorial cargada</option><option value="asset">Asset de Earth Engine</option></select></label>
                 {geeSourceType === "layer" ? <>
-                  {geeLabelLayers.length ? <label className="gee-label">Capa vectorial etiquetada<select value={geeLayerReady ? geeLayerId! : ""} onChange={(event) => setGeeLayerId(Number(event.target.value) || null)}><option value="">Elegir polígonos…</option>{geeLabelLayers.map((layer) => <option key={layer.id} value={layer.id}>{layer.name} · {String(layer.metadata.feature_count ?? "vector")}</option>)}</select></label> : <div className="empty-mini"><span>Sube el SHP/ZIP con polígonos etiquetados y sus archivos auxiliares.</span></div>}
+                  {geeLabelLayers.length ? <label className="gee-label">Capa vectorial etiquetada<select value={geeLayerReady ? geeLayerId! : ""} onChange={(event) => { setGeeLayerId(Number(event.target.value) || null); setGeeTesseraCoordinateConsent(false); }}><option value="">Elegir polígonos…</option>{geeLabelLayers.map((layer) => <option key={layer.id} value={layer.id}>{layer.name} · {String(layer.metadata.feature_count ?? "vector")}</option>)}</select></label> : <div className="empty-mini"><span>Sube el SHP/ZIP con polígonos etiquetados y sus archivos auxiliares.</span></div>}
                   <button type="button" className="secondary-button compact" onClick={openLayerPicker} disabled={uploadBusy || !project}><Upload size={13} />{uploadBusy ? "Cargando polígono…" : "Subir SHP / ZIP"}</button>
                 </> : <>
-                  <label className="gee-label">Asset GEE con polígonos etiquetados<input value={geeAssetId} onChange={(event) => setGeeAssetId(event.target.value)} placeholder="projects/.../assets/CEREZO_2022_MAULE_CC" /></label>
+                  <label className="gee-label">Asset GEE con polígonos etiquetados<input value={geeAssetId} onChange={(event) => { setGeeAssetId(event.target.value); setGeeTesseraCoordinateConsent(false); }} placeholder="projects/.../assets/CEREZO_2022_MAULE_CC" /></label>
                   <button type="button" className="text-button compact gee-inspect" onClick={handleGeeAssetInspect} disabled={geeAssetBusy || !geeAssetId.trim()}><Search size={13} />{geeAssetBusy ? "Consultando…" : "Inspeccionar asset"}</button>
                   {geeAssetInfo && <div className="gee-asset-summary"><strong>{geeAssetInfo.title}</strong><span>{geeAssetInfo.type} · {geeAssetInfo.feature_count ?? geeAssetInfo.band_names.length ?? 0} elementos/bandas</span></div>}
                 </>}
@@ -2459,22 +2606,23 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <div className="dataset-source-summary"><span>Fuente de entrenamiento</span><strong>{geeSourceType === "asset" ? geeAssetId.trim() || "Sin asset configurado" : geeLabelLayers.find((layer) => layer.id === geeLayerId)?.name || "Selecciona una capa con polígonos etiquetados"}</strong><small>El área para crear la imagen de predicción se selecciona por separado en Detección.</small></div>
               <form className="gee-stack-form dataset-gee-form" onSubmit={handleGeeDataset}>
                 <div className="training-label">Parámetros de muestreo <span>Selecciona el perfil de imágenes para el ciclo anual</span></div>
-                <FeatureContractSelect value={geeDatasetFeatureContract} onChange={setGeeDatasetFeatureContract} />
+                <DatasetFeatureContractSelect value={geeDatasetFeatureContract} onChange={(value) => { setGeeDatasetFeatureContract(value); setGeeTesseraCoordinateConsent(false); }} />
                 <div className="gee-grid">
-                  <label className="gee-label">Año de imágenes<input type="number" min="2015" max="2100" value={geeReferenceYear} onChange={(event) => setGeeReferenceYear(event.target.value)} /></label>
+                  <label className="gee-label">Año de imágenes<input type="number" min="2015" max="2100" value={isTesseraDatasetFeatureContract(geeDatasetFeatureContract) ? "2024" : geeReferenceYear} onChange={(event) => setGeeReferenceYear(event.target.value)} disabled={isTesseraDatasetFeatureContract(geeDatasetFeatureContract)} /></label>
                   <label className="gee-label">Nubes máximas %<input type="number" min="0" max="100" value={geeCloudFilter} onChange={(event) => setGeeCloudFilter(event.target.value)} /></label>
                   <label className="gee-label">Resolución m<input type="number" min="10" max="1000" value={geeScale} onChange={(event) => setGeeScale(event.target.value)} /></label>
                 </div>
                 <label className="gee-label">Campo con especie/clase<input value={geeLabelProperty} onChange={(event) => setGeeLabelProperty(event.target.value)} /></label>
                 <label className="gee-label">Valor de la clase positiva<input value={geePositiveLabel} onChange={(event) => setGeePositiveLabel(event.target.value)} /></label>
-                <label className="gee-label">Puntos por polígono<input type="number" min="1" max="500" value={geePointsPerFeature} onChange={(event) => setGeePointsPerFeature(event.target.value)} /></label>
+                <label className="gee-label">Puntos por polígono<input type="number" min="1" max="500" value={geePointsPerFeature} onChange={(event) => { setGeePointsPerFeature(event.target.value); setGeeTesseraCoordinateConsent(false); }} /></label>
+                {isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && <label className="evaluation-attestation"><input type="checkbox" checked={geeTesseraCoordinateConsent} onChange={(event) => setGeeTesseraCoordinateConsent(event.target.checked)} disabled={geeBusy || hasActiveGeeOperation} /><span>Autorizo esta generación: se consultarán las coordenadas de los puntos de entrenamiento con la fuente pública TESSERA (data.source.coop) para obtener sus embeddings. Esta autorización se aplica solo a esta generación.</span></label>}
                 <p className="dataset-builder-note">Para reducir falsos positivos, incluye polígonos etiquetados de casas, caminos, suelo desnudo y otros cultivos como negativos. Todo valor distinto de la clase positiva se aprende como “no cerezo”; mantén polígonos completos separados para validar.</p>
                 {(!geeStatus || geeStatus.status === "unconfigured") && <p className="dataset-builder-note">Conecta y configura Earth Engine en la sección “Google Earth Engine” para generar el CSV.</p>}
                 {hasActiveGeeOperation && <small className="gee-operation-note">GEE está ocupado con {geeJobTitle(activeGeeOperation!)}. Cancela esa operación o espera a que termine para iniciar otra.</small>}
-                <button className="primary-button compact-button" disabled={geeBusy || hasActiveGeeOperation || !geeStatus || geeStatus.status === "unconfigured" || !geeDatasetSourceReady || !geeLabelProperty.trim() || !geePositiveLabel.trim()}>{geeBusy ? "Iniciando…" : hasActiveGeeOperation ? "GEE ocupado" : "Generar dataset CSV con GEE"}</button>
+                <button className="primary-button compact-button" disabled={geeBusy || hasActiveGeeOperation || !geeStatus || geeStatus.status === "unconfigured" || !geeDatasetSourceReady || !geeLabelProperty.trim() || !geePositiveLabel.trim() || (isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && !geeTesseraCoordinateConsent)}>{geeBusy ? "Iniciando…" : hasActiveGeeOperation ? "GEE ocupado" : isTesseraDatasetFeatureContract(geeDatasetFeatureContract) ? "Generar dataset de embeddings TESSERA" : "Generar dataset CSV con GEE"}</button>
               </form>
             </div></details>}
-            <GeeJobStatusPanel job={geeDatasetStatusJob} recentJobs={geeJobs.filter((job) => job.job_type === "gee_dataset_download")} onCancel={handleCancelGeeJob} cancelBusyId={geeCancelBusyId} />
+            <GeeJobStatusPanel job={geeDatasetStatusJob} recentJobs={geeJobs.filter((job) => datasetGenerationJobTypes.includes(job.job_type))} onCancel={handleCancelGeeJob} cancelBusyId={geeCancelBusyId} />
             {!project && <div className="empty-mini"><Database size={18} /><span>Crea un proyecto para activar la carga de CSV y la selección de algoritmo.</span><button onClick={() => setShowProjectForm(true)}>Crear proyecto</button></div>}
             {project && !datasets.length && <div className="empty-mini"><Database size={18} /><span>Genera un CSV con GEE o carga tu propio CSV; después elige el algoritmo que quieres comparar.</span><button onClick={openDatasetPicker}>Seleccionar CSV</button></div>}
             {datasets.length > 0 && <>
@@ -2612,11 +2760,12 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             {canRunPrediction ? <form className="prediction-form" onSubmit={handlePrediction}>
               <div className="training-label">Predicción raster <span>{selectedPredictionIsMulticlass ? "Clasifica la imagen con las clases del modelo." : "Genera probabilidad, máscara y polígonos sobre el GeoTIFF elegido."}</span></div>
               <div className="prediction-controls">
-                <select aria-label="Raster de entrada" value={predictionLayerId || ""} onChange={(event) => setPredictionLayerId(Number(event.target.value) || null)}><option value="">Elegir GeoTIFF o mosaico…</option>{predictionRasterLayersNewestFirst(layers).map((layer) => <option key={layer.id} value={layer.id}>{predictionRasterOptionLabel(layer)}</option>)}</select>
+                <select aria-label="Raster de entrada" value={predictionLayerId || ""} onChange={(event) => { setPredictionLayerId(Number(event.target.value) || null); setTesseraCoordinateConsent(false); }} disabled={tesseraPreparationInProgress}><option value="">Elegir GeoTIFF o mosaico…</option>{predictionRasterLayersNewestFirst(layers).map((layer) => <option key={layer.id} value={layer.id}>{predictionRasterOptionLabel(layer)}</option>)}</select>
                 <small className="dataset-builder-note">Las cargas más recientes aparecen primero. El número y la fecha distinguen imágenes con nombres similares.</small>
                 <select aria-label="Modelo para predicción" value={predictionModelSelection || ""} onChange={(event) => {
                   const selection = event.target.value || null;
                   setPredictionModelSelection(selection);
+                  setTesseraCoordinateConsent(false);
                   if (!selection) { setPredictionThreshold("0.5"); return; }
                   const [kind, id] = selection.split(":", 2);
                   const imported = kind === "artifact" ? importedModels.find((model) => model.id === id) : null;
@@ -2625,12 +2774,31 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                   const storedThreshold = imported?.threshold ?? recordValue(experiment?.metrics).decision_threshold ?? reportThreshold;
                   const resolvedThreshold = Number(storedThreshold);
                   setPredictionThreshold(String(Number.isFinite(resolvedThreshold) && resolvedThreshold >= 0 && resolvedThreshold <= 1 ? resolvedThreshold : 0.5));
-                }}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{experiment.algorithm_id} · entrenado aquí · {experiment.id.slice(0, 8)}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{model.display_name} · importado · {model.algorithm_id}</option>)}</select>
+                }} disabled={tesseraPreparationInProgress}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{experiment.algorithm_id} · entrenado aquí · {experiment.id.slice(0, 8)}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{model.display_name} · importado · {model.algorithm_id}</option>)}</select>
               </div>
+              {tesseraModelSelected && <div className="mosaic-coverage tessera-preparation-panel">
+                <strong>Modelo TESSERA · v1.1/dClimate · 2024</strong>
+                {predictionRasterIsTesseraReady ? <span>Este GeoTIFF ya coincide con el contrato del modelo. Puedes ejecutar la predicción directamente.</span> : <>
+                  <span>{expectedTesseraBandCount === 188 ? "Para predecir, se conservarán las 60 bandas Sentinel‑2 + Sentinel‑1 y se añadirán 128 embeddings TESSERA (188 variables en total)." : "Para predecir, hay que añadir 128 embeddings TESSERA a la grilla del TIFF Sentinel‑2 + Sentinel‑1 de 60 bandas."} GeoCrop usará el año validado en este piloto: 2024.</span>
+                  {predictionLayerId && tesseraSourceBandCount !== 60 && <span>El raster elegido tiene {tesseraSourceBandCount || 0} bandas. Selecciona el GeoTIFF original Sentinel‑2 + Sentinel‑1 de 60 bandas.</span>}
+                  {predictionInputLayer && <label className="evaluation-attestation"><input type="checkbox" checked={tesseraCoordinateConsent} onChange={(event) => setTesseraCoordinateConsent(event.target.checked)} disabled={tesseraPreparationInProgress} /><span>Autorizo a GeoCrop a enviar solo la extensión geográfica WGS84 de este TIFF a la fuente pública TESSERA (data.source.coop). No se envían píxeles, bandas, etiquetas ni nombres de archivo.</span></label>}
+                  <button type="button" className="secondary-button compact" onClick={handleTesseraPreparation} disabled={!predictionLayerId || !selectedPredictionArtifactId || tesseraSourceBandCount !== 60 || !tesseraCoordinateConsent || tesseraPreparationBusy || tesseraPreparationInProgress}>
+                    {tesseraPreparationBusy ? "Enviando preparación…" : tesseraPreparationInProgress ? "Preparación en curso…" : "Preparar GeoTIFF con TESSERA"}
+                  </button>
+                </>}
+                {tesseraPreparationJobMatches && tesseraPreparationInProgress && <div className={`prediction-status ${tesseraPreparationJob?.status === "cancelling" ? "cancelling" : "running"}`} role="status" aria-live="polite" aria-atomic="true" aria-busy="true">
+                  <div className="prediction-status-heading"><span className="prediction-spinner" aria-hidden="true" /><strong>Preparando imagen · {Math.round(tesseraPreparationJob!.progress * 100)}%</strong><button type="button" className="prediction-cancel-button" onClick={handleCancelTesseraPreparation} disabled={tesseraCancelBusy || tesseraPreparationJob?.status === "cancelling"} aria-label="Cancelar preparación TESSERA" title="Cancelar preparación TESSERA"><X size={12} aria-hidden="true" /><span>{tesseraCancelBusy ? "Solicitando…" : tesseraPreparationJob?.status === "cancelling" ? "Cancelando…" : "Cancelar"}</span></button></div>
+                  <div className="prediction-progress" role="progressbar" aria-label="Avance de preparación TESSERA" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(tesseraPreparationJob!.progress * 100)}><span style={{ width: `${Math.round(tesseraPreparationJob!.progress * 100)}%` }} /></div>
+                  <p>{String(tesseraPreparationJob!.parameters.stage || "Preparando embeddings")}</p>
+                </div>}
+                {tesseraPreparationJobMatches && tesseraPreparationJob?.status === "failed" && <div className="prediction-status failed" role="status"><strong>No se pudo preparar la imagen TESSERA.</strong><p>{tesseraPreparationJob.error_message || "Revisa el GeoTIFF y vuelve a intentarlo."}</p></div>}
+                {predictionRasterIsTesseraReady && tesseraPreparationJobMatches && tesseraPreparationJob?.status === "succeeded" && <span>Imagen preparada y seleccionada. Pulsa «Ejecutar predicción» cuando quieras continuar.</span>}
+                {tesseraPreparationJobMatches && tesseraPreparationJob?.status === "cancelled" && <span>Preparación cancelada; puedes volver a iniciarla si lo deseas.</span>}
+              </div>}
               {selectedPredictionIsMulticlass ? <small className="training-hint">La clasificación multiclase no usa un umbral elegido aquí. La confianza máxima no debe interpretarse como probabilidad calibrada.</small> : <label className="training-label prediction-threshold-control">Umbral de detección<input aria-label="Umbral de detección" type="number" min="0" max="1" step="0.01" value={predictionThreshold} onChange={(event) => setPredictionThreshold(event.target.value)} required /><span>Se inicia con el umbral del modelo. Subirlo suele reducir detecciones, pero puede omitir cerezas; compáralo con polígonos de referencia confirmados.</span></label>}
               {predictionMosaicTileCount !== null && <div className="mosaic-coverage" role="note"><strong>Mosaico cargado · {predictionMosaicTileCount} {predictionMosaicTileCount === 1 ? "tesela" : "teselas"}</strong><span>La predicción cubrirá el mosaico completo de las teselas incluidas. Verifica que el ZIP contenga todas las teselas de Drive para cubrir toda la zona exportada.</span></div>}
               {predictionInputLayer && isIsolatedGeeTile(predictionInputLayer) && <div className="prediction-tile-warning" role="note"><strong>GeoTIFF aislado · cobertura parcial</strong><span>Este archivo es solo una tesela espacial de la exportación GEE. La predicción cubrirá esta parte, no la zona completa. Sube todas las teselas juntas como mosaico ZIP para cubrir la exportación.</span></div>}
-              <button className="primary-button compact-button" disabled={!predictionLayerId || !predictionModelSelection || predictionInProgress}>{predictionBusy ? "Enviando solicitud…" : predictionInProgress ? "Predicción en curso…" : "Ejecutar predicción"}</button>
+              <button className="primary-button compact-button" disabled={!predictionLayerId || !predictionModelSelection || predictionInProgress || tesseraPreparationInProgress || (tesseraModelSelected && !predictionRasterIsTesseraReady)}>{predictionBusy ? "Enviando solicitud…" : predictionInProgress ? "Predicción en curso…" : tesseraPreparationInProgress ? "Esperando preparación TESSERA…" : tesseraModelSelected && !predictionRasterIsTesseraReady ? "Prepara el GeoTIFF para predecir" : "Ejecutar predicción"}</button>
               {(predictionBusy || latestPrediction) && <div className={"prediction-status " + (predictionBusy ? "running" : latestPrediction?.status || "")} role="status" aria-live="polite" aria-atomic="true" aria-busy={predictionInProgress}>
                 <div className="prediction-status-heading"><span className={predictionInProgress ? "prediction-spinner" : "prediction-status-dot"} aria-hidden="true" /><strong>{predictionBusy ? "Enviando a GeoCrop…" : predictionStatusLabel(latestPrediction?.status || "")}</strong>{!predictionBusy && latestPrediction && ["queued", "running"].includes(latestPrediction.status) && <button type="button" className="prediction-cancel-button" onClick={handleCancelPrediction} disabled={predictionCancelBusy} aria-label="Cancelar predicción" title="Cancelar predicción"><X size={12} aria-hidden="true" /><span>{predictionCancelBusy ? "Solicitando…" : "Cancelar"}</span></button>}</div>
                 <p>{predictionBusy ? "Preparando la solicitud." : latestPrediction?.status === "queued" ? "La predicción está en cola y comenzará en breve." : latestPrediction?.status === "running" ? "GeoCrop está procesando el GeoTIFF. Puedes cancelar; se detendrá en el siguiente punto seguro." : latestPrediction?.status === "cancelling" ? "Se recibió la solicitud. GeoCrop está deteniendo el proceso y limpiando los archivos parciales." : latestPrediction?.status === "cancelled" ? "Predicción cancelada. Los resultados parciales se descartaron." : latestPrediction?.status === "succeeded" ? latestPredictionIsMulticlass ? "Predicción completada. Consulta las capas disponibles." : "Resultados listos: " + (latestPrediction.summary.polygon_count ?? 0) + " polígonos. Se agregaron al mapa." : latestPrediction?.status === "failed" ? String(latestPrediction.summary.error || "La predicción no pudo completarse.") : ""}</p>

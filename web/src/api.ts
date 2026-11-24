@@ -24,6 +24,7 @@ export type Layer = {
 };
 export type ClassificationMode = "binary" | "multiclass";
 export type GeeFeatureContract = "cerezo_sentinel2_50_v1" | "cerezo_sentinel2_sentinel1_60_v1";
+export type TesseraDatasetFeatureContract = "cerezo_tessera_v1_1_dclimate_2024_128_v1" | "cerezo_s2s1_tessera_v1_1_dclimate_2024_188_v1";
 export type Dataset = {
   id: number;
   project_id: number;
@@ -270,6 +271,12 @@ export function listPredictions(token: string, projectId: number) {
 export function createPrediction(token: string, projectId: number, payload: { input_layer_id: number; experiment_id?: string; model_artifact_id?: string; threshold?: number }) {
   return request<Prediction>(`/api/v1/projects/${projectId}/predictions`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
+export function listTesseraPreparations(token: string, projectId: number) {
+  return request<Job[]>(`/api/v1/projects/${projectId}/tessera-preparations`, {}, token);
+}
+export function createTesseraPreparation(token: string, projectId: number, payload: { input_layer_id: number; model_artifact_id: string; allow_coordinate_transfer: boolean }) {
+  return request<Job>(`/api/v1/projects/${projectId}/tessera-preparations`, { method: "POST", body: JSON.stringify(payload) }, token);
+}
 export function cancelPrediction(token: string, predictionId: string) {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 20000);
@@ -307,6 +314,18 @@ export function cancelGeeJob(token: string, jobId: string) {
     .catch((error: unknown) => {
       if (error instanceof Error && error.name === "AbortError") {
         throw new ApiError(408, "El servidor tardó en confirmar la cancelación. GeoCrop seguirá consultando el estado GEE.");
+      }
+      throw error;
+    })
+    .finally(() => window.clearTimeout(timeout));
+}
+export function cancelJob(token: string, jobId: string) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 20000);
+  return request<Job>(`/api/v1/jobs/${jobId}/cancel`, { method: "POST", signal: controller.signal }, token)
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new ApiError(408, "El servidor tardó en confirmar la cancelación. GeoCrop seguirá consultando el estado de la operación.");
       }
       throw error;
     })
@@ -359,6 +378,9 @@ export function createGeeDriveExport(token: string, projectId: number, payload: 
 }
 export function createGeeDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; reference_year: number; feature_suffix: string; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; feature_contract?: GeeFeatureContract }) {
   return request<Job>(`/api/v1/projects/${projectId}/gee/dataset`, { method: "POST", body: JSON.stringify(payload) }, token);
+}
+export function createTesseraDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; feature_contract: TesseraDatasetFeatureContract; reference_year: 2024; feature_suffix: "23"; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; allow_coordinate_transfer: boolean }) {
+  return request<Job>(`/api/v1/projects/${projectId}/tessera-datasets`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
 export function layerUrl(layer: Layer, preview = false, bands?: number[]) {
   const path = preview && layer.preview_url ? layer.preview_url : layer.content_url;
