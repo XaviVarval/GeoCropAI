@@ -47,6 +47,11 @@ FEATURE_SUFFIX_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 PROPERTY_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 MAX_CREDENTIAL_BYTES = 128 * 1024
 MAX_DOWNLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_GEE_DOWNLOAD_BYTES", str(32 * 1024 * 1024)))
+# Earth Engine's per-request download stays small; this separate limit applies
+# to the aggregate CSV assembled locally from many bounded polygon batches.
+MAX_DATASET_DOWNLOAD_BYTES = int(
+    os.environ.get("GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES", str(256 * 1024 * 1024))
+)
 DOWNLOAD_TIMEOUT_SECONDS = float(os.environ.get("GEOCROPAI_GEE_DOWNLOAD_TIMEOUT", "900"))
 DATASET_POLYGONS_PER_BATCH = 500
 DATASET_DOWNLOAD_ATTEMPTS = 4
@@ -76,6 +81,15 @@ def _check_cancelled(cancel_check: Callable[[], bool] | None) -> None:
         raise GeeOperationCancelled("El usuario solicitó cancelar la operación GEE.")
 
 
+def _dataset_download_limit_error() -> GeeStudioError:
+    limit_mib = MAX_DATASET_DOWNLOAD_BYTES / (1024 * 1024)
+    return GeeStudioError(
+        "GEE_DATASET_LOCAL_LIMIT",
+        f"El CSV acumulado de GEE supera el límite local configurado de {limit_mib:.0f} MiB. "
+        "Reduce los puntos por polígono o ajusta GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES en .env.",
+    )
+
+
 def _download_dataset_part(samples, selectors, filename: str, part, *, downloaded_bytes: int,
                            cancel_check: Callable[[], bool] | None) -> int:
     """Retry transient download failures without appending partial responses."""
@@ -92,13 +106,23 @@ def _download_dataset_part(samples, selectors, filename: str, part, *, downloade
             with httpx.stream("GET", url, follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
                 response.raise_for_status()
                 declared_size = int(response.headers.get("content-length") or 0)
-                if downloaded_bytes + declared_size > MAX_DOWNLOAD_BYTES:
-                    raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
+                if declared_size > MAX_DOWNLOAD_BYTES:
+                    raise GeeStudioError(
+                        "GEE_DOWNLOAD_PART_TOO_LARGE",
+                        f"Un lote CSV de GEE supera el límite por descarga de {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MiB.",
+                    )
+                if downloaded_bytes + declared_size > MAX_DATASET_DOWNLOAD_BYTES:
+                    raise _dataset_download_limit_error()
                 for chunk in response.iter_bytes(1024 * 1024):
                     _check_cancelled(cancel_check)
                     size += len(chunk)
-                    if downloaded_bytes + size > MAX_DOWNLOAD_BYTES:
-                        raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
+                    if size > MAX_DOWNLOAD_BYTES:
+                        raise GeeStudioError(
+                            "GEE_DOWNLOAD_PART_TOO_LARGE",
+                            f"Un lote CSV de GEE supera el límite por descarga de {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MiB.",
+                        )
+                    if downloaded_bytes + size > MAX_DATASET_DOWNLOAD_BYTES:
+                        raise _dataset_download_limit_error()
                     part.write(chunk)
             return size
         except httpx.HTTPError as exc:
@@ -701,6 +725,9 @@ def download_training_dataset(
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
     feature_contract: str = SENTINEL2_FEATURE_CONTRACT,
+    include_geometries: bool = False,
+    geometry_only: bool = False,
+    classification_mode: str = "binary",
 ) -> dict:
     """Muestrea un CSV; la escala no fija el CRS ni la cuadrícula del raster Drive."""
 
@@ -708,12 +735,16 @@ def download_training_dataset(
         asset_id = validate_asset_id(asset_id)
     feature_suffix = validate_feature_suffix(feature_suffix)
     label_property = validate_property_name(label_property)
+    if classification_mode not in {"binary", "multiclass"}:
+        raise GeeStudioError("GEE_CLASSIFICATION_MODE_INVALID", "El modo de clasificación solicitado no es válido.")
     positive_label = str(positive_label or "").strip()
-    if not positive_label:
+    if classification_mode == "binary" and not positive_label:
         raise GeeStudioError("GEE_LABEL_INVALID", "Indica el valor que identifica la clase positiva.")
     if not 2015 <= int(reference_year) <= 2100:
         raise GeeStudioError("GEE_YEAR_INVALID", "El año de referencia está fuera de rango.")
     expected_count = _contract_band_count(feature_contract)
+    if geometry_only and not include_geometries:
+        raise GeeStudioError("GEE_GEOMETRY_REQUIRED", "El muestreo geométrico requiere incluir .geo.")
     with gee_operation_lock():
         _check_cancelled(cancel_check)
         initialize(connection)
@@ -750,17 +781,35 @@ def download_training_dataset(
             source_polygon_label_counts = {
                 str(label): int(count) for label, count in source_polygon_label_counts.items()
             }
-            if positive_label not in source_polygon_label_counts:
+            if classification_mode == "binary" and positive_label not in source_polygon_label_counts:
                 available_labels = ", ".join(sorted(source_polygon_label_counts)[:12]) or "ninguna"
                 raise GeeStudioError(
                     "GEE_POSITIVE_LABEL_NOT_FOUND",
                     f"No se encontró la etiqueta positiva exacta '{positive_label}' en '{label_property}'. Etiquetas disponibles: {available_labels}.",
+                )
+            negative_labels = {
+                label: count for label, count in source_polygon_label_counts.items()
+                if label != positive_label and count > 0
+            }
+            if classification_mode == "binary" and not negative_labels:
+                raise GeeStudioError(
+                    "GEE_NEGATIVE_LABEL_NOT_FOUND",
+                    f"La fuente solo contiene la clase positiva '{positive_label}' en '{label_property}'. "
+                    "El dataset binario necesita también polígonos etiquetados como otras especies. "
+                    "Selecciona un asset o una capa vectorial que contenga ambas clases.",
+                )
+            if classification_mode == "multiclass" and len(source_polygon_label_counts) < 2:
+                raise GeeStudioError(
+                    "GEE_MULTICLASS_LABELS_INSUFFICIENT",
+                    "La fuente debe contener al menos dos etiquetas distintas para crear un dataset multiclase.",
                 )
             source_features = collection.toList(source_count)
 
             def set_class(index):
                 feature = ee.Feature(source_features.get(index))
                 original_label = ee.String(feature.get(label_property))
+                # Keep the historical 0/1 field unchanged in both modes.
+                # Multiclass training uses especie_original as its target.
                 clase = ee.Algorithms.If(original_label.compareTo(positive_label).eq(0), 1, 0)
                 return (
                     feature
@@ -795,20 +844,26 @@ def download_training_dataset(
                     # Use indices in the original collection, not batch-relative IDs.
                     labeled = ee.FeatureCollection(ee.List.sequence(start, stop).map(set_class))
                     aoi = collection.bounds(100) if batch_count == 1 else labeled.bounds(100)
-                    stack, batch_features = build_multitemporal_stack(
-                        aoi, int(reference_year), feature_suffix=feature_suffix,
-                        max_cloud_pct=float(cloud_filter), feature_contract=feature_contract,
-                    )
-                    if len(batch_features) != expected_count:
-                        raise GeeStudioError("GEE_STACK_INVALID", f"El stack generado tiene {len(batch_features)} bandas; se esperaban {expected_count}.")
-                    if feature_names and batch_features != feature_names:
-                        raise GeeStudioError("GEE_STACK_INVALID", "Las bandas generadas cambiaron entre lotes.")
-                    feature_names = batch_features
                     points = labeled.map(random_points).flatten()
-                    samples = stack.sampleRegions(collection=points,
-                        properties=["clase", "especie_original", "polygon_id"], scale=int(scale),
-                        geometries=False, tileScale=8)
-                    selectors = feature_names + ["clase", "especie_original", "polygon_id"]
+                    if geometry_only:
+                        samples = points
+                        selectors = ["clase", "especie_original", "polygon_id", ".geo"]
+                    else:
+                        stack, batch_features = build_multitemporal_stack(
+                            aoi, int(reference_year), feature_suffix=feature_suffix,
+                            max_cloud_pct=float(cloud_filter), feature_contract=feature_contract,
+                        )
+                        if len(batch_features) != expected_count:
+                            raise GeeStudioError("GEE_STACK_INVALID", f"El stack generado tiene {len(batch_features)} bandas; se esperaban {expected_count}.")
+                        if feature_names and batch_features != feature_names:
+                            raise GeeStudioError("GEE_STACK_INVALID", "Las bandas generadas cambiaron entre lotes.")
+                        feature_names = batch_features
+                        samples = stack.sampleRegions(collection=points,
+                            properties=["clase", "especie_original", "polygon_id"], scale=int(scale),
+                            geometries=include_geometries, tileScale=8)
+                        selectors = feature_names + ["clase", "especie_original", "polygon_id"]
+                        if include_geometries:
+                            selectors.append(".geo")
                     _check_cancelled(cancel_check)
                     if progress_callback is not None:
                         progress_callback(batch, batch_count)
@@ -829,8 +884,8 @@ def download_training_dataset(
                                 writer.writerow(row)
                     _check_cancelled(cancel_check)
                     target.flush()
-                    if output_path.stat().st_size > MAX_DOWNLOAD_BYTES:
-                        raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
+                    if output_path.stat().st_size > MAX_DATASET_DOWNLOAD_BYTES:
+                        raise _dataset_download_limit_error()
                     if progress_callback is not None:
                         progress_callback(batch + 1, batch_count)
             size = output_path.stat().st_size
@@ -851,11 +906,15 @@ def download_training_dataset(
                     "points_per_feature": int(points_per_feature),
                     "label_property": label_property,
                     "positive_label": positive_label,
+                    "classification_mode": classification_mode,
                     "source_polygon_label_counts": source_polygon_label_counts,
-                    "target_column": "clase",
+                    "source_label_distribution": source_polygon_label_counts,
+                    "target_column": "clase" if classification_mode == "binary" else "especie_original",
                     "feature_count": len(feature_names),
                     "feature_names": feature_names,
                     "batch_count": batch_count,
+                    "includes_geometries": bool(include_geometries),
+                    "geometry_only": bool(geometry_only),
                 },
             }
         except GeeOperationCancelled:

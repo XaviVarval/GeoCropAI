@@ -31,7 +31,7 @@ export type Dataset = {
   name: string;
   size_bytes: number;
   checksum_sha256: string;
-  schema: { columns?: (string | { name: string })[]; column_count?: number; row_count_sample?: number; feature_count?: number; target_column?: string | null; numeric_features?: string[]; class_distribution?: Record<string, number>; source_label_distribution?: Record<string, number>; group_column?: string | null; group_count_sample?: number; grouped_validation_ready?: boolean; profile_sampled?: boolean };
+  schema: { columns?: (string | { name: string })[]; column_count?: number; row_count_sample?: number; feature_count?: number; target_column?: string | null; numeric_features?: string[]; feature_contract?: string; classification_mode?: ClassificationMode; class_names?: string[]; class_distribution?: Record<string, number>; class_distribution_sample?: Record<string, number>; source_label_distribution?: Record<string, number>; group_column?: string | null; group_count_sample?: number; grouped_validation_ready?: boolean; profile_sampled?: boolean };
   created_at: string;
 };
 export type Algorithm = { id: string; display_name: string; available: boolean; reason?: string | null; capabilities: string[] };
@@ -379,7 +379,7 @@ export function createGeeDriveExport(token: string, projectId: number, payload: 
 export function createGeeDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; reference_year: number; feature_suffix: string; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; feature_contract?: GeeFeatureContract }) {
   return request<Job>(`/api/v1/projects/${projectId}/gee/dataset`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
-export function createTesseraDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; feature_contract: TesseraDatasetFeatureContract; reference_year: 2024; feature_suffix: "23"; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; allow_coordinate_transfer: boolean }) {
+export function createTesseraDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; feature_contract: TesseraDatasetFeatureContract; reference_year: 2024; feature_suffix: "23"; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; classification_mode: ClassificationMode; credential_mode: GeeCredentialMode; allow_coordinate_transfer: boolean }) {
   return request<Job>(`/api/v1/projects/${projectId}/tessera-datasets`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
 export function layerUrl(layer: Layer, preview = false, bands?: number[]) {

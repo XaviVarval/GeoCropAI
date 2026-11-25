@@ -53,6 +53,29 @@ services:
       retries: 3
     restart: "no"
 
+  # ── Preparación TESSERA aislada (Python 3.12; la API sigue en 3.11) ───────
+  tessera-worker:
+    build:
+      context: .
+      dockerfile: docker/tessera-worker.Dockerfile
+    environment:
+      TESSERA_WORKER_TOKEN: ${API_KEY:?Define API_KEY en .env}
+      GEOCROPAI_DATA_ROOT: /app/data
+      GEOCROPAI_MODEL_ROOT: /app/models
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - app_data:/app/data
+      - app_models:/app/models:ro
+    networks:
+      - cerezos_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8010/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
   # ── Base de datos PostGIS ──────────────────────────────────────────────────
   db:
     image: postgis/postgis:15-3.3
@@ -139,6 +162,8 @@ services:
       # Requerida por rutas protegidas del API (ver src/api/auth.py).
       # Configúrala en .env; el instalador anterior fue archivado.
       API_KEY: ${API_KEY:?Define API_KEY en .env}
+      TESSERA_WORKER_URL: http://tessera-worker:8010
+      TESSERA_WORKER_TOKEN: ${API_KEY:?Define API_KEY en .env}
       GEOCROPAI_ADMIN_EMAIL: ${GEOCROPAI_ADMIN_EMAIL:-}
       GEOCROPAI_ADMIN_PASSWORD: ${GEOCROPAI_ADMIN_PASSWORD:-}
       GEOCROPAI_ADMIN_NAME: ${GEOCROPAI_ADMIN_NAME:-Administrador GeoCrop}
@@ -152,6 +177,9 @@ services:
       GEE_OAUTH_TOKEN_KEY: ${GEE_OAUTH_TOKEN_KEY:-}
       GEE_OAUTH_TOKEN_KEY_FILE: ${GEE_OAUTH_TOKEN_KEY_FILE:-/app/data/gee_oauth_token.key}
       GEOCROPAI_WEB_ORIGIN: ${GEOCROPAI_WEB_ORIGIN:-http://localhost:3000}
+      # Tope agregado del CSV GEE ensamblado localmente desde lotes (el tope
+      # por cada descarga de Earth Engine permanece separado en 32 MiB).
+      GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES: ${GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES:-268435456}
       GEOCROPAI_MAX_RASTER_UPLOAD_BYTES: ${GEOCROPAI_MAX_RASTER_UPLOAD_BYTES:-3221225472}
       GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES: ${GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES:-2147483648}
       GEOCROPAI_MAX_MOSAIC_UNCOMPRESSED_BYTES: ${GEOCROPAI_MAX_MOSAIC_UNCOMPRESSED_BYTES:-17179869184}
@@ -170,6 +198,8 @@ services:
       db:
         condition: service_healthy
       mlflow:
+        condition: service_healthy
+      tessera-worker:
         condition: service_healthy
     volumes:
       - ./src:/app/src        # cambios locales visibles tras reiniciar el contenedor

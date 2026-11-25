@@ -204,19 +204,38 @@ def ensure_bootstrap_admin():
         interrupted_jobs = (
             db.query(StudioJob)
             .filter(
-                StudioJob.job_type.in_(("gee_stack_download", "gee_dataset_download")),
+                StudioJob.job_type.in_((
+                    "gee_stack_download",
+                    "gee_dataset_download",
+                    "tessera_preparation",
+                    "tessera_dataset_generation",
+                )),
                 StudioJob.status.in_(("queued", "running", "cancelling")),
             )
             .all()
         )
         for job in interrupted_jobs:
             cancellation_requested = job.status == "cancelling" or bool((job.parameters or {}).get("cancel_requested"))
+            if job.job_type in {"tessera_preparation", "tessera_dataset_generation"}:
+                studio._cancel_tessera_worker_task(job.id)
+            if job.job_type == "tessera_preparation":
+                partial_tiff = studio.DATA_ROOT / "projects" / str(job.project_id) / "layers" / f"tessera_{job.id}.tif"
+                try:
+                    partial_tiff.unlink(missing_ok=True)
+                    partial_tiff.with_suffix(".preview.png").unlink(missing_ok=True)
+                    for temporary in partial_tiff.parent.glob(f".{partial_tiff.name}.*.partial.tif"):
+                        temporary.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("No se pudo limpiar el TIFF TESSERA incompleto %s", job.id, exc_info=True)
             job.status = "cancelled" if cancellation_requested else "failed"
             job.progress = 1.0
-            job.error_code = None if cancellation_requested else "GEE_JOB_INTERRUPTED"
+            job.error_code = None if cancellation_requested else (
+                "TESSERA_JOB_INTERRUPTED" if job.job_type == "tessera_preparation" else "GEE_JOB_INTERRUPTED"
+            )
             job.error_message = None if cancellation_requested else (
-                "La API se reinició antes de terminar la operación. Inicia nuevamente "
-                "el stack o el dataset; el trabajo interrumpido no se reanuda automáticamente."
+                "La API se reinició antes de terminar la preparación TESSERA. Vuelve a iniciarla; el trabajo interrumpido no se reanuda automáticamente."
+                if job.job_type == "tessera_preparation"
+                else "La API se reinició antes de terminar la operación. Inicia nuevamente el stack o el dataset; el trabajo interrumpido no se reanuda automáticamente."
             )
             job.parameters = {
                 **(job.parameters or {}),
@@ -229,6 +248,17 @@ def ensure_bootstrap_admin():
                     partial_csv.unlink(missing_ok=True)
                 except OSError:
                     logger.warning("No se pudo limpiar el CSV parcial del trabajo GEE %s", job.id, exc_info=True)
+            elif job.job_type == "tessera_dataset_generation":
+                dataset_dir = studio.DATA_ROOT / "projects" / str(job.project_id) / "gee" / "datasets"
+                for partial_csv in (
+                    dataset_dir / f"tessera_{job.id}.csv",
+                    dataset_dir / f"{job.id}.source.csv",
+                    dataset_dir / f".tessera_{job.id}.csv.partial",
+                ):
+                    try:
+                        partial_csv.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("No se pudo limpiar el CSV incompleto del trabajo TESSERA %s", job.id, exc_info=True)
 
         # El entrenamiento se ejecuta como BackgroundTask dentro del proceso
         # API, no en una cola durable. Si el proceso se reinició, los trabajos

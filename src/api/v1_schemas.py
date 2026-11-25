@@ -183,6 +183,12 @@ class PredictionRequest(BaseModel):
     threshold: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
+class TesseraPreparationRequest(BaseModel):
+    input_layer_id: int = Field(ge=1)
+    model_artifact_id: str = Field(min_length=32, max_length=64)
+    allow_coordinate_transfer: bool = False
+
+
 class ModelEvaluationRequest(BaseModel):
     prediction_id: str = Field(min_length=1, max_length=64)
     reference_layer_id: int
@@ -289,3 +295,24 @@ class GeeDatasetRequest(GeeStackRequest):
     points_per_feature: int = Field(default=17, ge=1, le=500)
     label_property: str = Field(default="ESPECIE", min_length=1, max_length=64)
     positive_label: str = Field(default="CEREZO", min_length=1, max_length=128)
+
+
+class TesseraDatasetRequest(BaseModel):
+    """Opt-in dataset profile using the pinned public TESSERA embeddings."""
+
+    asset_id: str | None = Field(default=None, min_length=16, max_length=512)
+    layer_id: int | None = Field(default=None, ge=1)
+    feature_contract: Literal[
+        "cerezo_tessera_v1_1_dclimate_2024_128_v1",
+        "cerezo_s2s1_tessera_v1_1_dclimate_2024_188_v1",
+    ]
+    reference_year: Literal[2024] = 2024
+    feature_suffix: str = Field(default="23", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_-]+$")
+    cloud_filter: float = Field(default=20, ge=0, le=100)
+    scale: int = Field(default=10, ge=10, le=1000)
+    points_per_feature: int = Field(default=5, ge=1, le=500)
+    label_property: str = Field(default="ESPECIE", min_length=1, max_length=64)
+    positive_label: str = Field(default="CEREZO", min_length=1, max_length=128)
+    classification_mode: Literal["binary", "multiclass"] = "binary"
+    credential_mode: str = Field(default="auto", pattern="^(auto|google|service)$")
+    allow_coordinate_transfer: bool = False

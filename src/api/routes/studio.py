@@ -18,6 +18,8 @@ import shutil
 import threading
 import time
 import uuid
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,8 +35,9 @@ from rasterio.warp import transform_geom
 from rasterio.warp import transform_bounds
 from rasterio.windows import Window, transform as window_transform
 from starlette.concurrency import run_in_threadpool
+from sqlalchemy import text
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from src.api.database import SessionLocal, get_db
 from src.api.auth_throttle import clear_auth_rate_limit, enforce_auth_rate_limit
@@ -94,6 +97,8 @@ from src.api.v1_schemas import (
     PredictionRequest,
     PredictionView,
     TrainingRequest,
+    TesseraPreparationRequest,
+    TesseraDatasetRequest,
     UserView,
 )
 from src.data import gee_oauth, gee_studio
@@ -115,8 +120,14 @@ MAX_MODEL_PROJECT_BYTES = int(os.environ.get("GEOCROPAI_MAX_MODEL_PROJECT_BYTES"
 MODEL_ROOT = Path(os.environ.get("GEOCROPAI_MODEL_DIR", "/app/models"))
 MODEL_IMPORT_QUEUE_ROOT = Path(os.environ.get("GEOCROPAI_MODEL_IMPORT_QUEUE_DIR", "/app/model_import_queue"))
 MODEL_IMPORT_WAIT_SECONDS = 205
+TESSERA_WORKER_URL = os.environ.get("TESSERA_WORKER_URL", "http://tessera-worker:8010").rstrip("/")
+TESSERA_WORKER_TOKEN = os.environ.get("TESSERA_WORKER_TOKEN") or os.environ.get("API_KEY", "")
+TESSERA_COORDINATE_CONSENT_VERSION = "tessera-public-chunk-lookup-v2"
+# Serialize admission across API processes because the isolated worker has one slot.
+TESSERA_ADVISORY_LOCK_NAMESPACE = 18243  # "GC"
+TESSERA_ADVISORY_LOCK_KEY = 21573  # "TE"
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
-GEE_JOB_TYPES = ("gee_stack_download", "gee_dataset_download", "gee_stack_drive_export")
+GEE_JOB_TYPES = ("gee_stack_download", "gee_dataset_download", "gee_stack_drive_export", "tessera_dataset_generation")
 ACTIVE_GEE_JOB_STATUSES = ("queued", "running", "cancelling")
 _training_launch_lock = threading.Lock()
 GEE_NODATA_SENTINEL = -9999.0
@@ -166,7 +177,7 @@ def _lock_gee_project_and_check_slot(db: Session, project_id: int, user: StudioU
         .first()
     )
     if active is not None:
-        title = "creación del dataset CSV" if active.job_type == "gee_dataset_download" else "exportación del stack a Drive"
+        title = "creación del dataset CSV" if active.job_type in {"gee_dataset_download", "tessera_dataset_generation"} else "exportación del stack a Drive"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -174,6 +185,23 @@ def _lock_gee_project_and_check_slot(db: Session, project_id: int, user: StudioU
                 "message": f"Ya hay una {title} activa en este proyecto. Espera a que termine o cancélala antes de iniciar otra operación GEE.",
                 "job_id": active.id,
             },
+        )
+
+
+def _reserve_tessera_worker_slot(db: Session) -> None:
+    """Serialize admissions to the one-slot worker across API replicas."""
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(:namespace, :lock_key)"),
+        {"namespace": TESSERA_ADVISORY_LOCK_NAMESPACE, "lock_key": TESSERA_ADVISORY_LOCK_KEY},
+    )
+    active = db.query(StudioJob).filter(
+        StudioJob.job_type.in_(("tessera_preparation", "tessera_dataset_generation")),
+        StudioJob.status.in_(ACTIVE_GEE_JOB_STATUSES),
+    ).first()
+    if active is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya hay una tarea TESSERA en curso. Espera a que termine o cancélala antes de iniciar otra.",
         )
 
 
@@ -242,6 +270,7 @@ def _experiment_view(experiment: StudioExperiment) -> ExperimentView:
 
 def _model_artifact_view(artifact: StudioArtifact) -> ModelArtifactView:
     metadata = artifact.artifact_metadata or {}
+    metrics = metadata.get("metrics") if isinstance(metadata.get("metrics"), dict) else {}
     return ModelArtifactView(
         id=artifact.id,
         project_id=artifact.project_id,
@@ -250,7 +279,7 @@ def _model_artifact_view(artifact: StudioArtifact) -> ModelArtifactView:
         feature_names=list(metadata.get("feature_names") or []),
         feature_contract=str(metadata.get("feature_contract") or ""),
         classification_mode=metadata.get("classification_mode", "binary"),
-        class_names=list(metadata.get("class_names") or []),
+        class_names=list(metadata.get("class_names") or metrics.get("class_names") or []),
         positive_class_label=metadata.get("positive_class_label", 1),
         threshold=float(metadata.get("threshold", 0.5)),
         checksum_sha256=artifact.checksum_sha256,
@@ -829,12 +858,12 @@ def cancel_gee_job(
     _project_for_user(db, job.project_id, user)
     if job.owner_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo quien inició la operación puede cancelarla")
-    if job.job_type not in {"gee_dataset_download", "gee_stack_drive_export"}:
+    if job.job_type not in {"gee_dataset_download", "gee_stack_drive_export", "tessera_preparation", "tessera_dataset_generation"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Esta operación no admite cancelación desde GeoCrop")
     if job.status == "cancelled":
         return job
     if job.status in {"succeeded", "failed"}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="La operación GEE ya terminó")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="La operación ya terminó")
     if job.status == "queued":
         job.status = "cancelled"
         job.progress = 1.0
@@ -848,6 +877,8 @@ def cancel_gee_job(
     db.refresh(job)
     if job.status == "cancelling" and job.job_type == "gee_stack_drive_export":
         background_tasks.add_task(_cancel_gee_drive_job, job_id=job.id, owner_id=user.id)
+    elif job.status == "cancelling" and job.job_type in {"tessera_preparation", "tessera_dataset_generation"}:
+        background_tasks.add_task(_cancel_tessera_worker_task, job_id=job.id)
     return job
 
 
@@ -1378,6 +1409,10 @@ def _run_training_job(
             **({"selected_classes": selected_classes} if classification_mode == "multiclass" else {}),
             **model_overrides,
         )
+        from src.models.registry import load_model
+
+        persisted_model = load_model(model_path)
+        trained_feature_names = [str(name) for name in getattr(persisted_model, "feature_names", [])]
         digest = hashlib.sha256()
         size = 0
         with model_path.open("rb") as model_file:
@@ -1399,7 +1434,9 @@ def _run_training_job(
                 "algorithm_id": algorithm_id,
                 "experiment_id": experiment_id,
                 "classification_mode": classification_mode,
+                "class_names": list(getattr(persisted_model, "class_names", []) or []),
                 "feature_contract": feature_contract,
+                "feature_names": trained_feature_names,
                 "metrics": metrics,
             },
         ))
@@ -1808,6 +1845,8 @@ def create_training(
 
     if request.selected_classes is not None and request.classification_mode != "multiclass":
         raise HTTPException(status_code=422, detail="La selección de especies solo está disponible en clasificación multiclase.")
+    if request.classification_mode == "multiclass" and request.tuning_metric != "f1":
+        raise HTTPException(status_code=422, detail="La búsqueda multiclase usa F1 macro; elige tuning_metric='f1'.")
     if request.selected_classes is not None and (any(not value.strip() for value in request.selected_classes) or len({value.strip() for value in request.selected_classes}) != len(request.selected_classes)):
         raise HTTPException(status_code=422, detail="Las especies seleccionadas deben ser nombres distintos y no vacíos.")
 
@@ -2054,6 +2093,11 @@ def _normalize_raster_metadata(
         bounds = list(dataset.bounds)
         crs = dataset.crs.to_string() if dataset.crs else None
         bounds_wgs84 = list(transform_bounds(dataset.crs, "EPSG:4326", *dataset.bounds)) if dataset.crs else bounds
+        nodata = dataset.nodata
+        # Rasterio supports NaN as a GeoTIFF nodata marker, but JSONB does not
+        # accept non-finite JSON numbers. The TIFF retains its nodata mask; the
+        # catalog stores a JSON null for this metadata field.
+        json_nodata = nodata if nodata is None or np.isfinite(nodata) else None
         metadata = {
             "width": dataset.width,
             "height": dataset.height,
@@ -2061,10 +2105,17 @@ def _normalize_raster_metadata(
             "dtype": dataset.dtypes[0] if dataset.dtypes else None,
             "crs": crs,
             "bounds": bounds_wgs84,
-            "nodata": dataset.nodata,
+            "nodata": json_nodata,
             "resolution": list(dataset.res),
             "bands": _raster_band_names(dataset),
         }
+        raster_tags = {str(key).strip().upper(): str(value).strip() for key, value in dataset.tags().items()}
+        if raster_tags.get("GEOCROP_FEATURE_CONTRACT"):
+            metadata["feature_contract"] = raster_tags["GEOCROP_FEATURE_CONTRACT"]
+        if raster_tags.get("TESSERA_DATASET_VERSION"):
+            metadata["tessera_dataset_version"] = raster_tags["TESSERA_DATASET_VERSION"]
+        if raster_tags.get("TESSERA_YEAR"):
+            metadata["tessera_year"] = raster_tags["TESSERA_YEAR"]
         preview_indexes = _default_preview_band_indexes(dataset)
         preview_names = [metadata["bands"][index - 1] for index in preview_indexes]
         if cancellation_check is not None:
@@ -2253,6 +2304,34 @@ def _validate_prediction_raster(input_path: Path, model_path: Path) -> dict[str,
                     "message": "El GeoTIFF no declara un CRS. Asígnale su sistema de coordenadas antes de predecir para evitar resultados mal ubicados en el mapa.",
                 },
             )
+        feature_contract = getattr(model, "feature_contract", None)
+        from src.models.portable import TESSERA_RASTER_CONTRACTS
+
+        tessera_contract = TESSERA_RASTER_CONTRACTS.get(feature_contract)
+        if tessera_contract is not None:
+            tags = {str(key).strip().upper(): str(value).strip() for key, value in source.tags().items()}
+            expected_tags = {
+                "GEOCROP_FEATURE_CONTRACT": str(feature_contract),
+                "TESSERA_DATASET_VERSION": tessera_contract["dataset_version"],
+                "TESSERA_YEAR": tessera_contract["year"],
+            }
+            missing_or_different = [
+                name for name, expected in expected_tags.items() if tags.get(name) != expected
+            ]
+            if missing_or_different:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "code": "RASTER_TESSERA_CONTRACT_MISMATCH",
+                        "message": (
+                            "El modelo requiere una imagen Tessera compatible con el contrato "
+                            f"{feature_contract}. Falta o no coincide: {', '.join(missing_or_different)}. "
+                            "Prepara el GeoTIFF con la herramienta Tessera de GeoCropAI."
+                        ),
+                        "required_tags": expected_tags,
+                        "available_tags": tags,
+                    },
+                )
         indexes, missing, aliases = _resolve_raster_band_indexes(required_features, tuple(_raster_band_names(source)))
         if missing:
             raise HTTPException(
@@ -2427,6 +2506,258 @@ def _register_prediction_layer(
     db.add(layer)
     db.flush()
     return layer
+
+
+class TesseraPreparationCancelled(Exception):
+    """Raised when the user cancels an in-progress TESSERA preparation."""
+
+
+def _tessera_worker_request(method: str, endpoint: str, payload: dict | None = None, *, timeout: float = 12) -> dict:
+    if not TESSERA_WORKER_TOKEN:
+        raise RuntimeError("El servicio interno de preparación TESSERA no tiene credenciales configuradas.")
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = urllib.request.Request(
+        f"{TESSERA_WORKER_URL}{endpoint}",
+        data=body,
+        method=method,
+        headers={
+            "X-Worker-Token": TESSERA_WORKER_TOKEN,
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8")).get("detail")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+            detail = None
+        message = detail if isinstance(detail, str) else f"El servicio TESSERA respondió con HTTP {exc.code}."
+        raise RuntimeError(message) from exc
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("No se pudo contactar el servicio interno de preparación TESSERA.") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("El servicio interno TESSERA devolvió una respuesta inválida.")
+    return result
+
+
+def _tessera_job_snapshot(job_id: str) -> tuple[str | None, dict]:
+    db = SessionLocal()
+    try:
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).first()
+        return (job.status, dict(job.parameters or {})) if job else (None, {})
+    finally:
+        db.close()
+
+
+def _persist_tessera_progress(job_id: str, progress: float, stage: str) -> None:
+    db = SessionLocal()
+    try:
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
+        if job is None or job.status not in {"queued", "running"}:
+            return
+        job.status = "running"
+        job.progress = max(job.progress, min(0.97, max(0.0, progress)))
+        job.parameters = {**(job.parameters or {}), "stage": stage[:180]}
+        db.commit()
+    finally:
+        db.close()
+
+
+def _finish_tessera_job(
+    job_id: str,
+    *,
+    status_value: str,
+    stage: str,
+    error_code: str | None = None,
+    error_message: str | None = None,
+) -> None:
+    db = SessionLocal()
+    try:
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
+        if job is None:
+            return
+        if job.status in {"cancelling", "cancelled"}:
+            status_value = "cancelled"
+            error_code = None
+            error_message = None
+            stage = "Preparación TESSERA cancelada"
+        job.status = status_value
+        job.progress = 1.0
+        job.error_code = error_code
+        job.error_message = error_message
+        job.parameters = {**(job.parameters or {}), "stage": stage[:180]}
+        db.commit()
+    finally:
+        db.close()
+
+
+def _cancel_tessera_worker_task(job_id: str) -> None:
+    try:
+        _tessera_worker_request("POST", f"/tasks/{job_id}/cancel")
+    except RuntimeError:
+        # The worker may not have received the queued job yet; its API-side
+        # runner checks the durable cancellation flag before/after submission.
+        return
+
+
+def _run_tessera_preparation_job(
+    *,
+    job_id: str,
+    project_id: int,
+    owner_id: int,
+    source_path: str,
+    source_layer_id: int,
+    source_checksum: str,
+    model_path: str,
+    model_artifact_id: str,
+    model_checksum: str,
+    model_name: str,
+    feature_contract: str,
+    feature_names: list[str],
+    classification_mode: str,
+    class_names: list[str],
+    output_path: str,
+    consent_recorded_at: str,
+) -> None:
+    output = Path(output_path)
+
+    def check_cancelled() -> None:
+        job_status, _ = _tessera_job_snapshot(job_id)
+        if job_status in {None, "cancelling", "cancelled"}:
+            raise TesseraPreparationCancelled
+
+    try:
+        check_cancelled()
+        _persist_tessera_progress(job_id, 0.01, "Enviando tarea al worker aislado")
+        _tessera_worker_request("POST", "/tasks", {
+            "job_id": job_id,
+            "project_id": project_id,
+            "task_type": "prepare_stack",
+            "source_path": source_path,
+            "model_path": model_path,
+            "output_path": output_path,
+            "feature_contract": feature_contract,
+            "feature_names": feature_names,
+            "classification_mode": classification_mode,
+            "year": 2024,
+            "allow_coordinate_transfer": True,
+        })
+        while True:
+            check_cancelled()
+            task = _tessera_worker_request("GET", f"/tasks/{job_id}")
+            worker_status = str(task.get("status", "unknown"))
+            if worker_status == "succeeded":
+                check_cancelled()
+                break
+            if worker_status == "cancelled":
+                _finish_tessera_job(job_id, status_value="cancelled", stage="Preparación TESSERA cancelada")
+                output.unlink(missing_ok=True)
+                return
+            if worker_status == "failed":
+                output.unlink(missing_ok=True)
+                _finish_tessera_job(
+                    job_id,
+                    status_value="failed",
+                    stage="Falló la preparación TESSERA",
+                    error_code=str(task.get("error_code") or "TESSERA_PREPARATION_FAILED"),
+                    error_message=str(task.get("error_message") or "No se pudo preparar la imagen TESSERA."),
+                )
+                return
+            fraction = float(task.get("progress") or 0.0)
+            stage = str(task.get("stage") or "Preparando imagen TESSERA")
+            _persist_tessera_progress(job_id, 0.02 + 0.90 * fraction, stage)
+            time.sleep(2)
+
+        if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
+            raise RuntimeError("El worker finalizó sin entregar un GeoTIFF de salida válido.")
+        try:
+            _validate_prediction_raster(output, Path(model_path))
+        except HTTPException as exc:
+            detail = exc.detail
+            message = detail.get("message") if isinstance(detail, dict) else detail
+            raise RuntimeError(str(message or "El GeoTIFF TESSERA generado no cumple el contrato del modelo.")) from exc
+
+        registration_db = SessionLocal()
+        try:
+            metadata = {
+                "kind": "tessera_prepared_raster",
+                "feature_contract": feature_contract,
+                "classification_mode": classification_mode,
+                "class_names": class_names,
+                "tessera_dataset_version": "1.1-dclimate",
+                "tessera_year": 2024,
+                "geotessera_version": "0.11.1",
+                "resampling": "nearest",
+                "source_layer_id": source_layer_id,
+                "source_checksum_sha256": source_checksum,
+                "model_artifact_id": model_artifact_id,
+                "model_checksum_sha256": model_checksum,
+                "coordinate_transfer_authorized": True,
+                "coordinate_transfer_consent_version": TESSERA_COORDINATE_CONSENT_VERSION,
+                "coordinate_transfer_consent_recorded_at": consent_recorded_at,
+                "coordinate_transfer_scope": "Coordinates are processed within GeoCrop to select public Zarr chunks. HTTP requests may reveal accessed geographic chunks; raster pixels, labels, CSV contents, and file names are not uploaded.",
+            }
+
+            def report_registration_progress(fraction: float) -> None:
+                check_cancelled()
+                _persist_tessera_progress(
+                    job_id,
+                    0.92 + 0.07 * fraction,
+                    f"Registrando GeoTIFF en el proyecto · {round(fraction * 100)}%",
+                )
+
+            layer = _register_prediction_layer(
+                registration_db,
+                project_id=project_id,
+                owner_id=owner_id,
+                path=output,
+                name=f"TESSERA 2024 · {model_name}"[:180],
+                layer_type="raster",
+                artifact_type="source_layer",
+                mime_type="image/tiff",
+                metadata=metadata,
+                progress_callback=report_registration_progress,
+                cancellation_check=check_cancelled,
+            )
+            job = registration_db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
+            if job is None or job.status in {"cancelling", "cancelled"}:
+                registration_db.rollback()
+                raise TesseraPreparationCancelled
+            job.status = "succeeded"
+            job.progress = 1.0
+            job.error_code = None
+            job.error_message = None
+            job.parameters = {
+                **(job.parameters or {}),
+                "stage": "GeoTIFF TESSERA listo",
+                "result_layer_id": layer.id,
+            }
+            registration_db.commit()
+        finally:
+            registration_db.close()
+    except TesseraPreparationCancelled:
+        _cancel_tessera_worker_task(job_id)
+        output.unlink(missing_ok=True)
+        output.with_suffix(".preview.png").unlink(missing_ok=True)
+        _finish_tessera_job(job_id, status_value="cancelled", stage="Preparación TESSERA cancelada")
+    except Exception as exc:
+        logger.exception("TESSERA preparation job failed", extra={"job_id": job_id})
+        output.unlink(missing_ok=True)
+        output.with_suffix(".preview.png").unlink(missing_ok=True)
+        database_failure = isinstance(exc, SQLAlchemyError)
+        _finish_tessera_job(
+            job_id,
+            status_value="failed",
+            stage="Falló la preparación TESSERA",
+            error_code="TESSERA_REGISTRATION_FAILED" if database_failure else "TESSERA_PREPARATION_FAILED",
+            error_message=(
+                "TESSERA generó la imagen, pero GeoCrop no pudo registrarla en el proyecto. Revisa los registros técnicos."
+                if database_failure
+                else str(exc)[:1000]
+            ),
+        )
 
 
 class PredictionCancelled(Exception):
@@ -3531,6 +3862,209 @@ def _run_gee_dataset_job(
         db.close()
 
 
+def _run_tessera_dataset_job(
+    *,
+    project_id: int,
+    job_id: str,
+    owner_id: int,
+    asset_id: str | None,
+    layer_id: int | None,
+    reference_year: int,
+    feature_suffix: str,
+    cloud_filter: float,
+    scale: int,
+    points_per_feature: int,
+    label_property: str,
+    positive_label: str,
+    classification_mode: str,
+    credential_mode: str,
+    feature_contract: str,
+    output_path: str,
+    consent_recorded_at: str,
+) -> None:
+    """Sample labeled GEE polygons, create TESSERA features, then register CSV."""
+    db = SessionLocal()
+    target = Path(output_path)
+    raw_path = target.with_name(f"{job_id}.source.csv")
+
+    def check_cancelled() -> None:
+        if _gee_job_cancel_requested(job_id, owner_id):
+            raise gee_studio.GeeOperationCancelled("El usuario solicitó cancelar la creación del dataset TESSERA.")
+
+    try:
+        job = db.query(StudioJob).filter(StudioJob.id == job_id, StudioJob.owner_id == owner_id).populate_existing().with_for_update().first()
+        user = db.query(StudioUser).filter(StudioUser.id == owner_id).first()
+        if job is None or user is None or job.status != "queued":
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        job.status = "running"
+        db.commit()
+        _set_gee_job_stage(db, job, progress=0.04, stage="Validando conexión GEE y polígonos etiquetados")
+        connection = _gee_connection(db, project_id, user, mode=credential_mode)
+        if not connection.configured:
+            raise gee_studio.GeeStudioError("GEE_NOT_CONFIGURED", "Configura la conexión GEE antes de generar el dataset TESSERA.")
+        source_geojson = None
+        source_name = asset_id.rsplit("/", 1)[-1] if asset_id else ""
+        if layer_id is not None:
+            _, layer = _resolve_gee_source(db, project_id, user, None, layer_id)
+            source_geojson = _gee_geojson_from_layer(layer)
+            source_name = layer.name
+        source_slug = SAFE_NAME.sub("-", source_name.strip().lower()).strip("-")[:72] or "source"
+        dataset_name = f"gee_tessera_{source_slug}_{reference_year}_{job_id[:8]}"
+        check_cancelled()
+        from src.models.portable import COMBINED_TESSERA_FEATURE_CONTRACT
+
+        geometry_only = feature_contract != COMBINED_TESSERA_FEATURE_CONTRACT
+        _set_gee_job_stage(
+            db, job, progress=0.12,
+            stage="Generando puntos etiquetados en GEE" if geometry_only else "Calculando 60 variables Sentinel y muestreando puntos",
+        )
+        samples = gee_studio.download_training_dataset(
+            connection,
+            asset_id=asset_id,
+            source_geojson=source_geojson,
+            source_layer_id=layer_id,
+            reference_year=reference_year,
+            feature_suffix=feature_suffix,
+            cloud_filter=cloud_filter,
+            scale=scale,
+            points_per_feature=points_per_feature,
+            label_property=label_property,
+            positive_label=positive_label,
+            classification_mode=classification_mode,
+            feature_contract="cerezo_sentinel2_sentinel1_60_v1",
+            include_geometries=True,
+            geometry_only=geometry_only,
+            output_path=raw_path,
+            cancel_check=check_cancelled,
+            progress_callback=lambda done, total: _set_gee_job_stage(
+                db, job, progress=0.12 + 0.38 * (done / max(total, 1)),
+                stage=f"Muestreando polígonos GEE · lote {min(done + 1, total)} de {total}" if done < total else "Preparando muestras para Tessera",
+            ),
+        )
+        check_cancelled()
+        _set_gee_job_stage(db, job, progress=0.53, stage="Consultando bloques geográficos Tessera y limpiando muestras")
+        _tessera_worker_request("POST", "/tasks", {
+            "job_id": job_id,
+            "project_id": project_id,
+            "task_type": "build_dataset",
+            "source_path": str(raw_path),
+            "output_path": str(target),
+            "feature_contract": feature_contract,
+            "year": reference_year,
+            "classification_mode": classification_mode,
+            "allow_coordinate_transfer": True,
+        })
+        while True:
+            check_cancelled()
+            task = _tessera_worker_request("GET", f"/tasks/{job_id}")
+            worker_status = str(task.get("status", "unknown"))
+            if worker_status == "succeeded":
+                check_cancelled()
+                tessera_summary = task.get("result") or {}
+                break
+            if worker_status in {"cancelled", "failed"}:
+                if worker_status == "cancelled":
+                    raise gee_studio.GeeOperationCancelled("Se canceló la consulta pública de Tessera.")
+                raise RuntimeError(str(task.get("error_message") or "No se pudo construir el CSV de Tessera."))
+            fraction = float(task.get("progress") or 0.0)
+            _persist_tessera_progress(job_id, 0.53 + 0.40 * fraction, str(task.get("stage") or "Generando variables Tessera"))
+            time.sleep(2)
+
+        if target.is_symlink() or not target.is_file() or target.stat().st_size <= 0:
+            raise RuntimeError("El worker terminó sin crear un CSV TESSERA válido.")
+        import pandas as pd
+
+        frame = pd.read_csv(target, nrows=DATASET_PROFILE_MAX_ROWS)
+        target_column = "clase" if classification_mode == "binary" else "especie_original"
+        if frame.empty or target_column not in frame or "polygon_id" not in frame:
+            raise RuntimeError("El CSV TESSERA no contiene muestras con clase y polygon_id.")
+        feature_names = list(tessera_summary.get("feature_names") or [])
+        if len(feature_names) not in {128, 188} or any(name not in frame.columns for name in feature_names):
+            raise RuntimeError("El contrato o las columnas del CSV TESSERA no coinciden.")
+        distribution = frame[target_column].value_counts(dropna=False).to_dict()
+        profile = {
+            **samples["metadata"],
+            **tessera_summary,
+            "name": dataset_name,
+            "source": "google-earth-engine+tessera",
+            "feature_contract": feature_contract,
+            "feature_names": feature_names,
+            "numeric_features": feature_names,
+            "feature_count": len(feature_names),
+            "classification_mode": classification_mode,
+            "target_column": target_column,
+            "class_names": sorted(str(label) for label in tessera_summary.get("class_names", [])),
+            "class_distribution": {str(label): int(count) for label, count in tessera_summary.get("class_distribution", {}).items()},
+            "source_label_distribution": {str(label): int(count) for label, count in tessera_summary.get("class_distribution", {}).items()},
+            "group_column": "polygon_id",
+            "group_count_sample": int(frame["polygon_id"].nunique(dropna=True)),
+            "grouped_validation_ready": bool(frame["polygon_id"].notna().all()),
+            "class_distribution_sample": {str(key): int(value) for key, value in distribution.items()},
+            "row_count_sample": int(len(frame)),
+            "profile_sampled": len(frame) >= DATASET_PROFILE_MAX_ROWS,
+            "column_count": int(len(frame.columns)),
+            "columns": [{"name": str(column), "dtype": str(frame[column].dtype), "nulls": int(frame[column].isna().sum())} for column in frame.columns],
+            "coordinate_lookup_consent": {
+                "authorized": True,
+                "version": TESSERA_COORDINATE_CONSENT_VERSION,
+                "recorded_at": consent_recorded_at,
+                "scope": "Coordinates are processed within GeoCrop and used locally to select public Zarr chunks. HTTP requests may reveal accessed geographic chunks; labels, spectral values, CSV contents, and asset/file names are not uploaded.",
+            },
+        }
+        digest = hashlib.sha256()
+        size = 0
+        with target.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+        check_cancelled()
+        job = db.query(StudioJob).filter(StudioJob.id == job_id, StudioJob.owner_id == owner_id).populate_existing().with_for_update().first()
+        if job is None or job.status in {"cancelling", "cancelled"}:
+            raise gee_studio.GeeOperationCancelled("El usuario solicitó cancelar la creación del dataset TESSERA.")
+        artifact_id = uuid.uuid4().hex
+        db.add(StudioArtifact(
+            id=artifact_id, project_id=project_id, owner_id=owner_id,
+            artifact_type="gee_dataset_csv", storage_path=str(target),
+            mime_type="text/csv", checksum_sha256=digest.hexdigest(),
+            size_bytes=size, artifact_metadata=profile,
+        ))
+        dataset = StudioDataset(
+            project_id=project_id, owner_id=owner_id,
+            name=dataset_name,
+            storage_path=str(target), checksum_sha256=digest.hexdigest(),
+            size_bytes=size, schema=profile,
+        )
+        db.add(dataset)
+        db.flush()
+        job.status = "succeeded"
+        job.progress = 1.0
+        job.parameters = {**(job.parameters or {}), "dataset_id": dataset.id, "rows": tessera_summary.get("rows"), "stage": "Dataset TESSERA creado; ya puedes entrenar"}
+        db.commit()
+    except gee_studio.GeeOperationCancelled:
+        db.rollback()
+        _cancel_tessera_worker_task(job_id)
+        raw_path.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        _finish_gee_job_cancelled(job_id, owner_id, stage="Creación del dataset TESSERA cancelada")
+    except Exception as exc:
+        db.rollback()
+        raw_path.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
+        if _gee_job_cancel_requested(job_id, owner_id):
+            _cancel_tessera_worker_task(job_id)
+            _finish_gee_job_cancelled(job_id, owner_id, stage="Creación del dataset TESSERA cancelada")
+        else:
+            logger.exception("TESSERA dataset generation failed", extra={"job_id": job_id})
+            _finish_tessera_job(
+                job_id, status_value="failed", stage="Falló la creación del dataset TESSERA",
+                error_code="TESSERA_DATASET_FAILED", error_message=str(exc)[:1000],
+            )
+    finally:
+        raw_path.unlink(missing_ok=True)
+        db.close()
+
+
 @router.post("/projects/{project_id}/gee/stack", response_model=JobView, status_code=status.HTTP_202_ACCEPTED)
 def create_gee_stack(
     project_id: int,
@@ -3715,6 +4249,106 @@ def create_gee_dataset(
         credential_mode=request.credential_mode,
         output_path=str(output_path),
         feature_contract=request.feature_contract,
+    )
+    return job
+
+
+@router.post(
+    "/projects/{project_id}/tessera-datasets",
+    response_model=JobView,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_tessera_dataset(
+    project_id: int,
+    request: TesseraDatasetRequest,
+    background_tasks: BackgroundTasks,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Create training data from labeled GEE polygons and TESSERA embeddings."""
+    _project_for_user(db, project_id, user)
+    if not request.allow_coordinate_transfer:
+        raise HTTPException(
+            status_code=422,
+            detail="Confirma la consulta de bloques geográficos al catálogo público TESSERA para crear este dataset.",
+        )
+    try:
+        connection = _gee_connection(db, project_id, user, mode=request.credential_mode)
+        if not connection.configured:
+            raise gee_studio.GeeStudioError("GEE_NOT_CONFIGURED", "Configura la conexión GEE antes de generar el dataset TESSERA.")
+        asset_id, source_layer = _resolve_gee_source(db, project_id, user, request.asset_id, request.layer_id)
+        if source_layer is not None and _is_gee_aoi_layer(source_layer):
+            raise gee_studio.GeeStudioError(
+                "GEE_DATASET_AOI_UNSUPPORTED",
+                "Un AOI no contiene etiquetas. Para crear un dataset selecciona polígonos etiquetados en un asset o capa vectorial.",
+            )
+        feature_suffix = gee_studio.validate_feature_suffix(request.feature_suffix)
+        label_property = gee_studio.validate_property_name(request.label_property)
+        positive_label = request.positive_label.strip()
+        if request.classification_mode == "binary" and not positive_label:
+            raise gee_studio.GeeStudioError("GEE_LABEL_INVALID", "Indica la etiqueta positiva, por ejemplo CEREZO.")
+    except gee_studio.GeeStudioError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": exc.message}) from exc
+
+    _reserve_tessera_worker_slot(db)
+    _lock_gee_project_and_check_slot(db, project_id, user)
+    job_id = uuid.uuid4().hex
+    source_name = source_layer.name if source_layer else asset_id.rsplit("/", 1)[-1]
+    output_dir = DATA_ROOT / "projects" / str(project_id) / "gee" / "datasets"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"tessera_{job_id}.csv"
+    consent_recorded_at = datetime.now(timezone.utc).isoformat()
+    parameters = {
+        "asset_id": asset_id,
+        "layer_id": source_layer.id if source_layer else None,
+        "source_name": source_name,
+        "feature_contract": request.feature_contract,
+        "reference_year": request.reference_year,
+        "feature_suffix": feature_suffix,
+        "cloud_filter": request.cloud_filter,
+        "scale": request.scale,
+        "points_per_feature": request.points_per_feature,
+        "label_property": label_property,
+        "positive_label": positive_label,
+        "classification_mode": request.classification_mode,
+        "credential_mode": request.credential_mode,
+        "coordinate_lookup_authorized": True,
+        "coordinate_lookup_consent_version": TESSERA_COORDINATE_CONSENT_VERSION,
+        "coordinate_lookup_consent_recorded_at": consent_recorded_at,
+        "coordinate_lookup_scope": "Coordinates are processed within GeoCrop and used locally to select public Zarr chunks. HTTP requests may reveal accessed geographic chunks; labels, spectral values, CSV contents, and asset/file names are not uploaded.",
+        "stage": "Creación del dataset TESSERA en cola",
+    }
+    job = StudioJob(
+        id=job_id,
+        project_id=project_id,
+        owner_id=user.id,
+        job_type="tessera_dataset_generation",
+        status="queued",
+        progress=0.0,
+        parameters=parameters,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    background_tasks.add_task(
+        _run_tessera_dataset_job,
+        project_id=project_id,
+        job_id=job_id,
+        owner_id=user.id,
+        asset_id=asset_id,
+        layer_id=source_layer.id if source_layer else None,
+        reference_year=request.reference_year,
+        feature_suffix=feature_suffix,
+        cloud_filter=request.cloud_filter,
+        scale=request.scale,
+        points_per_feature=request.points_per_feature,
+        label_property=label_property,
+        positive_label=positive_label,
+        classification_mode=request.classification_mode,
+        credential_mode=request.credential_mode,
+        feature_contract=request.feature_contract,
+        output_path=str(output_path),
+        consent_recorded_at=consent_recorded_at,
     )
     return job
 
@@ -4303,6 +4937,167 @@ def delete_model_evaluation(
     db.delete(job)
     db.commit()
     return None
+
+
+@router.get("/projects/{project_id}/tessera-preparations", response_model=list[JobView])
+def list_tessera_preparations(
+    project_id: int,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _project_for_user(db, project_id, user)
+    return db.query(StudioJob).filter(
+        StudioJob.project_id == project_id,
+        StudioJob.owner_id == user.id,
+        StudioJob.job_type == "tessera_preparation",
+    ).order_by(StudioJob.created_at.desc()).limit(10).all()
+
+
+@router.post(
+    "/projects/{project_id}/tessera-preparations",
+    response_model=JobView,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_tessera_preparation(
+    project_id: int,
+    request: TesseraPreparationRequest,
+    background_tasks: BackgroundTasks,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Build a model-compatible TESSERA TIFF after per-operation consent."""
+    _project_for_user(db, project_id, user)
+    if not request.allow_coordinate_transfer:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Confirma la consulta de bloques geográficos públicos TESSERA. GeoCrop procesa localmente las coordenadas; las solicitudes HTTP pueden revelar qué bloques se consultan.",
+        )
+
+    source_layer = db.query(StudioLayer).filter(
+        StudioLayer.id == request.input_layer_id,
+        StudioLayer.project_id == project_id,
+        StudioLayer.layer_type == "raster",
+    ).first()
+    if source_layer is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El GeoTIFF de entrada no existe en este proyecto")
+    source_path = Path(source_layer.storage_path)
+    if source_path.is_symlink() or not source_path.is_file():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="El GeoTIFF de entrada ya no está disponible")
+
+    model_artifact = db.query(StudioArtifact).filter(
+        StudioArtifact.id == request.model_artifact_id,
+        StudioArtifact.project_id == project_id,
+        StudioArtifact.artifact_type == "model_checkpoint",
+    ).first()
+    model_metadata = dict(model_artifact.artifact_metadata or {}) if model_artifact else {}
+    from src.models.portable import FEATURE_CONTRACTS, TESSERA_RASTER_CONTRACTS
+
+    feature_contract = str(model_metadata.get("feature_contract") or "")
+    model_origin = model_metadata.get("origin")
+    is_studio_model = bool(model_metadata.get("experiment_id")) and model_origin is None
+    classification_mode = str(model_metadata.get("classification_mode", "binary"))
+    model_metrics = model_metadata.get("metrics") if isinstance(model_metadata.get("metrics"), dict) else {}
+    raw_class_names = model_metadata.get("class_names") or model_metrics.get("class_names") or []
+    class_names = [str(label) for label in raw_class_names if isinstance(label, str) and label.strip()]
+    if (
+        model_artifact is None
+        or not (model_origin == "uploaded_portable_bundle" or is_studio_model)
+        or classification_mode not in {"binary", "multiclass"}
+        or (classification_mode == "multiclass" and len(class_names) < 2)
+        or feature_contract not in TESSERA_RASTER_CONTRACTS
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Selecciona un modelo binario o multiclase TESSERA v1.1/dClimate 2024 entrenado en GeoCrop o importado como paquete portable.",
+        )
+    model_path = Path(model_artifact.storage_path)
+    expected_model_suffix = ".pkl" if is_studio_model else ".zip"
+    if model_path.is_symlink() or not model_path.is_file() or model_path.suffix.casefold() != expected_model_suffix:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="El archivo del modelo no está disponible")
+    feature_names = [str(name) for name in model_metadata.get("feature_names", [])]
+    if len(feature_names) != FEATURE_CONTRACTS.get(feature_contract) or len(set(feature_names)) != len(feature_names):
+        raise HTTPException(status_code=422, detail="El modelo no tiene una lista válida de variables Tessera para preparar la imagen.")
+
+    source_width = source_height = 0
+    try:
+        with rasterio.open(source_path) as source:
+            if source.crs is None:
+                raise HTTPException(status_code=422, detail="El GeoTIFF debe declarar un CRS válido.")
+            if source.count != 60:
+                raise HTTPException(
+                    status_code=422,
+                    detail="La preparación TESSERA requiere el TIFF Sentinel‑2 + Sentinel‑1 de 60 bandas. Los perfiles de 50 bandas siguen usando la predicción normal.",
+                )
+            if source.width <= 0 or source.height <= 0:
+                raise HTTPException(status_code=422, detail="El GeoTIFF de entrada está vacío.")
+            source_width, source_height = source.width, source.height
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="No se pudo leer el GeoTIFF de entrada.") from exc
+
+    expected_output_bands = FEATURE_CONTRACTS[feature_contract]
+    estimated_output_bytes = source_width * source_height * expected_output_bands * 4
+    if estimated_output_bytes > 3 * 1024 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail=f"El GeoTIFF TESSERA resultante superaría el límite estimado de 3 GiB ({estimated_output_bytes / (1024 ** 3):.2f} GiB sin compresión). Divide la zona en imágenes menores.",
+        )
+
+    # The worker can process one TESSERA task globally, including dataset jobs.
+    _reserve_tessera_worker_slot(db)
+    db.query(StudioProject.id).filter(StudioProject.id == project_id).with_for_update().first()
+
+    job_id = uuid.uuid4().hex
+    consent_recorded_at = datetime.now(timezone.utc).isoformat()
+    output_dir = DATA_ROOT / "projects" / str(project_id) / "layers"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"tessera_{job_id}.tif"
+    job = StudioJob(
+        id=job_id,
+        project_id=project_id,
+        owner_id=user.id,
+        job_type="tessera_preparation",
+        status="queued",
+        progress=0.0,
+        parameters={
+            "input_layer_id": source_layer.id,
+            "model_artifact_id": model_artifact.id,
+            "feature_contract": feature_contract,
+            "classification_mode": classification_mode,
+            "class_names": class_names,
+            "tessera_dataset_version": "1.1-dclimate",
+            "tessera_year": 2024,
+            "coordinate_transfer_authorized": True,
+            "coordinate_transfer_consent_version": TESSERA_COORDINATE_CONSENT_VERSION,
+            "coordinate_transfer_consent_recorded_at": consent_recorded_at,
+            "coordinate_transfer_scope": "Coordinates are processed within GeoCrop to select public Zarr chunks. HTTP requests may reveal accessed geographic chunks; raster pixels, labels, CSV contents, and file names are not uploaded.",
+            "stage": "Preparación TESSERA en cola",
+        },
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    background_tasks.add_task(
+        _run_tessera_preparation_job,
+        job_id=job_id,
+        project_id=project_id,
+        owner_id=user.id,
+        source_path=str(source_path),
+        source_layer_id=source_layer.id,
+        source_checksum=source_layer.checksum_sha256,
+        model_path=str(model_path),
+        model_artifact_id=model_artifact.id,
+        model_checksum=model_artifact.checksum_sha256,
+        model_name=str(model_metadata.get("display_name") or "Modelo TESSERA"),
+        feature_contract=feature_contract,
+        feature_names=feature_names,
+        classification_mode=classification_mode,
+        class_names=class_names,
+        output_path=str(output_path),
+        consent_recorded_at=consent_recorded_at,
+    )
+    return job
 
 
 @router.post("/projects/{project_id}/predictions", response_model=PredictionView, status_code=status.HTTP_202_ACCEPTED)

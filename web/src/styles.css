@@ -181,6 +181,10 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
 .training-controls select, .prediction-controls select { padding: 8px; font-size: 11px; }
 #training-preset { width: 100%; padding: 8px; font-size: 10px; }
 .prediction-controls { display: grid; gap: 7px; }
+.prediction-model-summary { display: grid; gap: 4px; padding: 8px; border: 1px solid #344d43; border-radius: 5px; background: #202b28; }
+.prediction-model-summary strong { color: #88dcb5; font-size: 10px; }
+.prediction-model-summary span { color: #e1ebe6; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.prediction-model-summary small { color: #9aa9a3; font-size: 9px; line-height: 1.4; }
 .compact-button { padding: 8px 11px; font-size: 11px; }
 .training-hint { color: #9aa6a4; font-size: 10px; line-height: 1.45; }
 .prediction-status { display: grid; gap: 6px; padding: 9px; border: 1px solid #3d474e; border-radius: 5px; background: #232a30; color: #c7d2ce; font-size: 10px; }
@@ -589,6 +593,13 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
 .toast-error { position: absolute; z-index: 800; right: 18px; bottom: 46px; display: flex; gap: 12px; align-items: center; max-width: min(450px, calc(100% - 36px)); box-shadow: 0 8px 24px rgba(0,0,0,.24); }
 .toast-error button { min-width: 28px; min-height: 28px; border: 0; border-radius: 4px; background: transparent; color: inherit; padding: 4px; }
 .toast-error button:hover { background: rgba(255,255,255,.1); }
+.toast-success { position: absolute; z-index: 800; right: 18px; bottom: 46px; display: flex; align-items: flex-start; gap: 10px; width: min(440px, calc(100% - 36px)); padding: 10px 12px; color: #e0fff0; background: #1d3b32; border: 1px solid #3c8a6e; border-radius: 7px; box-shadow: 0 8px 24px rgba(0,0,0,.28); animation: geocrop-toast-success 6.5s ease forwards; }
+.toast-success > span { color: #65e6a8; font-size: 17px; font-weight: 900; line-height: 1; }
+.toast-success > div { display: grid; gap: 4px; }
+.toast-success strong { font-size: 11px; }
+.toast-success div span { color: #c4d9d0; font-size: 10px; line-height: 1.4; }
+@keyframes geocrop-toast-success { 0% { opacity: 0; transform: translateY(8px); } 10%, 78% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { .toast-success { animation: none; } }
 .statusbar { display: flex; align-items: center; gap: 22px; padding: 0 16px; color: #a4afad; background: #181d22; border-top: 1px solid #343c43; font-size: 10px; }
 .statusbar span:first-child { color: #a8f0d0; font-weight: 700; }
 .statusbar .status-dot { width: 6px; height: 6px; }

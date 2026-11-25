@@ -9,7 +9,10 @@ secrets/
 
 # Datos y artefactos grandes: se inicializan mediante volúmenes en Compose.
 legacy/
+Legacy e Historicos/
 Bóveda GeocropAI/
+TRANSFERENCIA_*/
+GeoCropAI_Transferencia_*.zip*
 data/
 datasets/
 graphify-out/

@@ -1,0 +1,655 @@
+{
+  "external_class_counts_by_polygon": {
+    "0": 3756,
+    "1": 1214
+  },
+  "external_metrics_unit": "parcel; mean probability of unique sampled pixels per polygon (up to five)",
+  "external_pixel_deduplication": {
+    "rows_removed_as_within_polygon_duplicates": 249,
+    "rows_removed_for_cross_polygon_pixel_sharing": 36,
+    "rows_retained": 24565,
+    "shared_pixel_coordinates_removed": 18
+  },
+  "external_polygons": 4970,
+  "external_rows": 24565,
+  "external_rows_before_pixel_deduplication": 24850,
+  "external_species": 25,
+  "external_unique_pixels_per_polygon_distribution": {
+    "3": 10,
+    "4": 265,
+    "5": 4695
+  },
+  "feature_contract": "cerezo_sentinel2_sentinel1_60_v1",
+  "limitations": [
+    "The external labels come from SECTOR_OHIGGINS and define every non-CEREZO class as negative.",
+    "The split is spatially disjoint from training polygons by more than 1 km, but represents one region and one year only.",
+    "Five point samples per parcel are averaged for parcel-level reporting; this does not validate full-raster boundaries.",
+    "TESSERA vectors are annual pretrained embeddings; a positive result requires later validation in another year and region."
+  ],
+  "models": [
+    {
+      "external_parcel_metrics": {
+        "average_precision": 0.8456214253693948,
+        "bootstrap_95_ci_by_polygon": {
+          "average_precision": [
+            0.8267516292509033,
+            0.8621625750664862
+          ],
+          "f1": [
+            0.749426038942168,
+            0.7912971498432824
+          ],
+          "precision": [
+            0.7798904721856142,
+            0.8279747521239668
+          ],
+          "recall": [
+            0.7118782989862504,
+            0.762449196592393
+          ]
+        },
+        "brier_score": 0.08387645025959725,
+        "confusion_matrix": {
+          "fn": 321,
+          "fp": 216,
+          "tn": 3540,
+          "tp": 893
+        },
+        "expected_calibration_error_15_bins": 0.030540479831670995,
+        "f1": 0.7688334050796384,
+        "false_positive_rate": 0.05750798722044728,
+        "n": 4970,
+        "precision": 0.8052299368800722,
+        "recall": 0.7355848434925865,
+        "roc_auc": 0.924443131516756,
+        "spatial_block_bootstrap_95_ci": {
+          "attempts": 1500,
+          "block_size_meters": 5000,
+          "blocks": 36,
+          "ci95": {
+            "average_precision": [
+              0.8086296529851764,
+              0.8799380608422941
+            ],
+            "f1": [
+              0.7247647996694193,
+              0.8072429702118364
+            ],
+            "precision": [
+              0.7603209043920507,
+              0.8462676858025695
+            ],
+            "recall": [
+              0.663634314667016,
+              0.7996045666228958
+            ]
+          },
+          "valid_replicates": 1500
+        },
+        "specificity": 0.9424920127795527,
+        "threshold": 0.4600000000000001
+      },
+      "external_parcels": 4970,
+      "external_pixel_metrics": {
+        "average_precision": 0.7831131784254178,
+        "brier_score": 0.10739943385124207,
+        "confusion_matrix": {
+          "fn": 1868,
+          "fp": 1711,
+          "tn": 16841,
+          "tp": 4145
+        },
+        "expected_calibration_error_15_bins": 0.055441027937342104,
+        "f1": 0.6984581683376864,
+        "false_positive_rate": 0.09222725312634757,
+        "n": 24565,
+        "precision": 0.7078210382513661,
+        "recall": 0.6893397638450025,
+        "roc_auc": 0.887891139020551,
+        "specificity": 0.9077727468736524,
+        "threshold": 0.4600000000000001
+      },
+      "external_samples": 24565,
+      "feature_count": 60,
+      "internal_validation": {
+        "f1": 0.8590806330067822,
+        "precision": 0.8742331288343558,
+        "recall": 0.8444444444444444,
+        "threshold_method": "5-fold out-of-fold predictions grouped by polygon",
+        "validation_polygons": 3139
+      },
+      "model": "s2_s1_60",
+      "threshold": 0.4600000000000001,
+      "xgb_parameters": {
+        "colsample_bytree": 1.0,
+        "eval_metric": "logloss",
+        "gamma": 0.2,
+        "learning_rate": 0.07,
+        "max_depth": 6,
+        "min_child_weight": 3,
+        "n_estimators": 500,
+        "n_jobs": 4,
+        "objective": "binary:logistic",
+        "random_state": 42,
+        "reg_alpha": 0.1,
+        "reg_lambda": 3.0,
+        "scale_pos_weight": 3.64349376114082,
+        "subsample": 0.9,
+        "tree_method": "hist"
+      }
+    },
+    {
+      "external_parcel_metrics": {
+        "average_precision": 0.9122808127132636,
+        "bootstrap_95_ci_by_polygon": {
+          "average_precision": [
+            0.9002445576979451,
+            0.9245398811885707
+          ],
+          "f1": [
+            0.8129604913387847,
+            0.8459475999172948
+          ],
+          "precision": [
+            0.8910406109384094,
+            0.9260849324033631
+          ],
+          "recall": [
+            0.7390508316138965,
+            0.7859533655232497
+          ]
+        },
+        "brier_score": 0.058904296059921465,
+        "confusion_matrix": {
+          "fn": 289,
+          "fp": 91,
+          "tn": 3665,
+          "tp": 925
+        },
+        "expected_calibration_error_15_bins": 0.019399956135541328,
+        "f1": 0.8295964125560538,
+        "false_positive_rate": 0.02422790202342918,
+        "n": 4970,
+        "precision": 0.9104330708661418,
+        "recall": 0.7619439868204283,
+        "roc_auc": 0.9592134188812453,
+        "spatial_block_bootstrap_95_ci": {
+          "attempts": 1500,
+          "block_size_meters": 5000,
+          "blocks": 36,
+          "ci95": {
+            "average_precision": [
+              0.8933825492308878,
+              0.9309877504562795
+            ],
+            "f1": [
+              0.7955217408996769,
+              0.8606992116486359
+            ],
+            "precision": [
+              0.8788572961373391,
+              0.9380234259973358
+            ],
+            "recall": [
+              0.7062226597811744,
+              0.810458325390774
+            ]
+          },
+          "valid_replicates": 1500
+        },
+        "specificity": 0.9757720979765708,
+        "threshold": 0.5500000000000002
+      },
+      "external_parcels": 4970,
+      "external_pixel_metrics": {
+        "average_precision": 0.8749876378545604,
+        "brier_score": 0.07773378491401672,
+        "confusion_matrix": {
+          "fn": 1594,
+          "fp": 834,
+          "tn": 17718,
+          "tp": 4419
+        },
+        "expected_calibration_error_15_bins": 0.04549453675006865,
+        "f1": 0.784484289011184,
+        "false_positive_rate": 0.04495472186287193,
+        "n": 24565,
+        "precision": 0.8412335808109651,
+        "recall": 0.7349076999833694,
+        "roc_auc": 0.9391936676011806,
+        "specificity": 0.955045278137128,
+        "threshold": 0.5500000000000002
+      },
+      "external_samples": 24565,
+      "feature_count": 128,
+      "internal_validation": {
+        "f1": 0.896124031007752,
+        "precision": 0.9398373983739837,
+        "recall": 0.8562962962962963,
+        "threshold_method": "5-fold out-of-fold predictions grouped by polygon",
+        "validation_polygons": 3139
+      },
+      "model": "tessera_128",
+      "threshold": 0.5500000000000002,
+      "xgb_parameters": {
+        "colsample_bytree": 1.0,
+        "eval_metric": "logloss",
+        "gamma": 0.2,
+        "learning_rate": 0.07,
+        "max_depth": 6,
+        "min_child_weight": 3,
+        "n_estimators": 500,
+        "n_jobs": 4,
+        "objective": "binary:logistic",
+        "random_state": 42,
+        "reg_alpha": 0.1,
+        "reg_lambda": 3.0,
+        "scale_pos_weight": 3.64349376114082,
+        "subsample": 0.9,
+        "tree_method": "hist"
+      }
+    },
+    {
+      "external_parcel_metrics": {
+        "average_precision": 0.9119823539713655,
+        "bootstrap_95_ci_by_polygon": {
+          "average_precision": [
+            0.8985362970517488,
+            0.9251735805482786
+          ],
+          "f1": [
+            0.8157901498739606,
+            0.8479592804081775
+          ],
+          "precision": [
+            0.8702116234857193,
+            0.9079634420516365
+          ],
+          "recall": [
+            0.758884908132824,
+            0.8057507438522796
+          ]
+        },
+        "brier_score": 0.05870783589403419,
+        "confusion_matrix": {
+          "fn": 265,
+          "fp": 118,
+          "tn": 3638,
+          "tp": 949
+        },
+        "expected_calibration_error_15_bins": 0.01960831415606669,
+        "f1": 0.8320911880754055,
+        "false_positive_rate": 0.03141640042598509,
+        "n": 4970,
+        "precision": 0.8894095595126523,
+        "recall": 0.7817133443163097,
+        "roc_auc": 0.9591713116235331,
+        "spatial_block_bootstrap_95_ci": {
+          "attempts": 1500,
+          "block_size_meters": 5000,
+          "blocks": 36,
+          "ci95": {
+            "average_precision": [
+              0.8898188955522175,
+              0.9302199828546501
+            ],
+            "f1": [
+              0.7951579134036187,
+              0.8613239538666431
+            ],
+            "precision": [
+              0.8549041928721174,
+              0.9177275396642021
+            ],
+            "recall": [
+              0.7240612986013529,
+              0.8335187561850568
+            ]
+          },
+          "valid_replicates": 1500
+        },
+        "specificity": 0.968583599574015,
+        "threshold": 0.49000000000000005
+      },
+      "external_parcels": 4970,
+      "external_pixel_metrics": {
+        "average_precision": 0.8760908218959481,
+        "brier_score": 0.07750992476940155,
+        "confusion_matrix": {
+          "fn": 1459,
+          "fp": 975,
+          "tn": 17577,
+          "tp": 4554
+        },
+        "expected_calibration_error_15_bins": 0.04725596425698837,
+        "f1": 0.7891180038121642,
+        "false_positive_rate": 0.05255498059508409,
+        "n": 24565,
+        "precision": 0.8236570808464461,
+        "recall": 0.75735905538001,
+        "roc_auc": 0.9399608846636515,
+        "specificity": 0.9474450194049159,
+        "threshold": 0.49000000000000005
+      },
+      "external_samples": 24565,
+      "feature_count": 188,
+      "internal_validation": {
+        "f1": 0.903177004538578,
+        "precision": 0.9227202472952086,
+        "recall": 0.8844444444444445,
+        "threshold_method": "5-fold out-of-fold predictions grouped by polygon",
+        "validation_polygons": 3139
+      },
+      "model": "combined_188",
+      "threshold": 0.49000000000000005,
+      "xgb_parameters": {
+        "colsample_bytree": 1.0,
+        "eval_metric": "logloss",
+        "gamma": 0.2,
+        "learning_rate": 0.07,
+        "max_depth": 6,
+        "min_child_weight": 3,
+        "n_estimators": 500,
+        "n_jobs": 4,
+        "objective": "binary:logistic",
+        "random_state": 42,
+        "reg_alpha": 0.1,
+        "reg_lambda": 3.0,
+        "scale_pos_weight": 3.64349376114082,
+        "subsample": 0.9,
+        "tree_method": "hist"
+      }
+    }
+  ],
+  "paired_bootstrap_deltas_vs_60_band_baseline": {
+    "combined_188_minus_s2_s1_60": {
+      "average_precision": {
+        "ci95": [
+          0.054055214107473215,
+          0.07875477509126841
+        ],
+        "observed_delta": 0.06636092860197074,
+        "spatial_block_5km_ci95": [
+          0.047980029182349115,
+          0.08605079675558554
+        ]
+      },
+      "f1": {
+        "ci95": [
+          0.04675656541821928,
+          0.07936009542177462
+        ],
+        "observed_delta": 0.06325778299576712,
+        "spatial_block_5km_ci95": [
+          0.04234957965184792,
+          0.08474114898184756
+        ]
+      },
+      "false_positive_rate": {
+        "ci95": [
+          -0.03297907857130919,
+          -0.019311163794568507
+        ],
+        "observed_delta": -0.02609158679446219,
+        "spatial_block_5km_ci95": [
+          -0.037161674941431855,
+          -0.012667691945981432
+        ]
+      },
+      "precision": {
+        "ci95": [
+          0.06340100027944215,
+          0.1051034563187866
+        ],
+        "observed_delta": 0.08417962263258016,
+        "spatial_block_5km_ci95": [
+          0.04699396285952727,
+          0.11318842696121835
+        ]
+      },
+      "recall": {
+        "ci95": [
+          0.02614255298078829,
+          0.06646278462358571
+        ],
+        "observed_delta": 0.04612850082372322,
+        "spatial_block_5km_ci95": [
+          0.01983543417366951,
+          0.07706164082625132
+        ]
+      },
+      "spatial_block_bootstrap": {
+        "attempts": 1000,
+        "block_size_meters": 5000,
+        "blocks": 36,
+        "valid_replicates": 1000
+      },
+      "specificity": {
+        "ci95": [
+          0.019311163794568476,
+          0.0329790785713092
+        ],
+        "observed_delta": 0.026091586794462218,
+        "spatial_block_5km_ci95": [
+          0.012667691945981396,
+          0.03716167494143187
+        ]
+      }
+    },
+    "combined_188_minus_tessera_128": {
+      "average_precision": {
+        "ci95": [
+          -0.004519387927539314,
+          0.004461038034349973
+        ],
+        "observed_delta": -0.00029845874189804444,
+        "spatial_block_5km_ci95": [
+          -0.008147188475437519,
+          0.006017499747146865
+        ]
+      },
+      "f1": {
+        "ci95": [
+          -0.006404195520041641,
+          0.012069387975795896
+        ],
+        "observed_delta": 0.002494775519351733,
+        "spatial_block_5km_ci95": [
+          -0.008828359795109585,
+          0.012507983923146683
+        ]
+      },
+      "false_positive_rate": {
+        "ci95": [
+          0.003414007056153071,
+          0.011019419471937832
+        ],
+        "observed_delta": 0.00718849840255591,
+        "spatial_block_5km_ci95": [
+          0.0010866932653156743,
+          0.014956025139458035
+        ]
+      },
+      "precision": {
+        "ci95": [
+          -0.0336389982567053,
+          -0.007797607774462332
+        ],
+        "observed_delta": -0.021023511353489455,
+        "spatial_block_5km_ci95": [
+          -0.04499556859578377,
+          -0.0015880941373498372
+        ]
+      },
+      "recall": {
+        "ci95": [
+          0.008250315772318014,
+          0.03260485789665241
+        ],
+        "observed_delta": 0.01976935749588138,
+        "spatial_block_5km_ci95": [
+          0.0077908761345293846,
+          0.03140939242990769
+        ]
+      },
+      "spatial_block_bootstrap": {
+        "attempts": 1000,
+        "block_size_meters": 5000,
+        "blocks": 36,
+        "valid_replicates": 1000
+      },
+      "specificity": {
+        "ci95": [
+          -0.01101941947193789,
+          -0.003414007056153145
+        ],
+        "observed_delta": -0.007188498402555865,
+        "spatial_block_5km_ci95": [
+          -0.014956025139458064,
+          -0.0010866932653157222
+        ]
+      }
+    },
+    "tessera_128_minus_s2_s1_60": {
+      "average_precision": {
+        "ci95": [
+          0.05383029903450159,
+          0.07992674773414372
+        ],
+        "observed_delta": 0.06665938734386878,
+        "spatial_block_5km_ci95": [
+          0.048643692182021574,
+          0.08910306931920663
+        ]
+      },
+      "f1": {
+        "ci95": [
+          0.04264553221298064,
+          0.07934537562484396
+        ],
+        "observed_delta": 0.06076300747641539,
+        "spatial_block_5km_ci95": [
+          0.037842949408946086,
+          0.08194473435357885
+        ]
+      },
+      "false_positive_rate": {
+        "ci95": [
+          -0.04103051259237158,
+          -0.026141324419559502
+        ],
+        "observed_delta": -0.0332800851970181,
+        "spatial_block_5km_ci95": [
+          -0.044671250447197525,
+          -0.0222823654982062
+        ]
+      },
+      "precision": {
+        "ci95": [
+          0.0839398650705723,
+          0.12893509308552478
+        ],
+        "observed_delta": 0.10520313398606962,
+        "spatial_block_5km_ci95": [
+          0.07624306419874022,
+          0.13039084981060112
+        ]
+      },
+      "recall": {
+        "ci95": [
+          0.0025080481805685615,
+          0.04906629172626745
+        ],
+        "observed_delta": 0.02635914332784184,
+        "spatial_block_5km_ci95": [
+          -0.005806454153148302,
+          0.058146774480976555
+        ]
+      },
+      "spatial_block_bootstrap": {
+        "attempts": 1000,
+        "block_size_meters": 5000,
+        "blocks": 36,
+        "valid_replicates": 1000
+      },
+      "specificity": {
+        "ci95": [
+          0.02614132441955956,
+          0.04103051259237154
+        ],
+        "observed_delta": 0.03328008519701808,
+        "spatial_block_5km_ci95": [
+          0.02228236549820619,
+          0.0446712504471975
+        ]
+      }
+    }
+  },
+  "pixel_metrics_unit": "sample point; supplementary only",
+  "previous_csv_reproduction_check": {
+    "comparison_key": "polygon_id + class + 60-band row signature; row order ignored",
+    "pilot_feature_rows_not_in_previous_csv": 3348,
+    "pilot_rows": 15695,
+    "previous_feature_rows_not_reproduced": 3348,
+    "previous_rows": 15695,
+    "same_feature_schema": true
+  },
+  "spatial_block_bootstrap": {
+    "block_size_meters": 5000,
+    "note": "Intervals are conditional on this split and fitted models; block resampling does not replace validation in other years or regions.",
+    "resampling_unit": "fixed UTM grid blocks formed from external parcel sample-point centroids"
+  },
+  "study": "GeoCrop cherry v1.1/dClimate spatial transfer pilot",
+  "tessera_coverage": {
+    "external_pixel_deduplication": {
+      "rows_removed_as_within_polygon_duplicates": 249,
+      "rows_removed_for_cross_polygon_pixel_sharing": 36,
+      "rows_retained": 24565,
+      "shared_pixel_coordinates_removed": 18
+    },
+    "external_rows_excluded_for_missing_embedding": 0,
+    "external_rows_with_complete_embeddings": 24565,
+    "training_pixel_deduplication": {
+      "rows_removed_as_within_polygon_duplicates": 55,
+      "rows_removed_for_cross_polygon_pixel_sharing": 10,
+      "rows_retained": 15630,
+      "shared_pixel_coordinates_removed": 5
+    },
+    "training_rows_excluded_for_missing_embedding": 0,
+    "training_rows_with_complete_embeddings": 15630
+  },
+  "tessera_embedding_provenance": {
+    "checked_arrays": {
+      "external_s2_s1_60": {
+        "rows": 24850,
+        "sha256_verified": true
+      },
+      "train_s2_s1_60": {
+        "rows": 15695,
+        "sha256_verified": true
+      }
+    },
+    "dataset_version": "1.1-dclimate",
+    "dimensions": 128,
+    "geotessera_version": "0.11.1",
+    "manifest": "tessera_embeddings_manifest.json",
+    "sample_order_preserved": true,
+    "store_url": "https://data.source.coop/tessera/tessera/zarr/v1.1-dclimate",
+    "year": 2024
+  },
+  "threshold_method": "maximize F1 on out-of-fold probabilities from 5-fold StratifiedGroupKFold, aggregated by parcel",
+  "training_pixel_deduplication": {
+    "rows_removed_as_within_polygon_duplicates": 55,
+    "rows_removed_for_cross_polygon_pixel_sharing": 10,
+    "rows_retained": 15630,
+    "shared_pixel_coordinates_removed": 5
+  },
+  "training_polygons": 3139,
+  "training_rows": 15630,
+  "training_rows_before_pixel_deduplication": 15695,
+  "training_unique_pixels_per_polygon_distribution": {
+    "3": 4,
+    "4": 57,
+    "5": 3078
+  }
+}

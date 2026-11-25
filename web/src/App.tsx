@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
@@ -52,6 +52,56 @@ function samePredictionSnapshot(previous: Prediction, next: Prediction): boolean
 
 function recordValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function modelMetricPercent(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? `${(numeric * 100).toLocaleString("es-CL", { maximumFractionDigits: 1 })}%` : null;
+}
+
+function predictionExperimentLabel(experiment: Experiment, algorithmName: string, dataset?: Dataset): string {
+  const report = recordValue(experiment.metrics.report);
+  const multiclass = experiment.parameters.classification_mode === "multiclass" || report.classification_mode === "multiclass";
+  const f1 = multiclass
+    ? modelMetricPercent(report.f1_macro ?? experiment.metrics.f1_macro ?? report.f1_score)
+    : modelMetricPercent(experiment.metrics.f1_score ?? report.f1_score ?? experiment.metrics.f1);
+  const accuracy = modelMetricPercent(experiment.metrics.accuracy ?? report.accuracy);
+  const featureContract = String(experiment.parameters.feature_contract || dataset?.schema.feature_contract || "").toLowerCase();
+  const profile = featureContract.includes("tessera") ? "TESSERA" : featureContract.includes("sentinel") ? "Sentinel" : null;
+  const featureCount = Number(dataset?.schema.feature_count);
+  return [
+    algorithmName,
+    multiclass ? "Multiclase" : "Binario",
+    f1 ? `F1${multiclass ? " macro" : ""} ${f1}` : "F1 s/d",
+    accuracy ? `Acc ${accuracy}` : null,
+    dataset?.name || `Dataset ${experiment.dataset_id}`,
+    profile && Number.isFinite(featureCount) && featureCount > 0 ? `${profile} · ${featureCount} vars.` : profile,
+    experiment.id.slice(0, 8),
+  ].filter(Boolean).join(" · ");
+}
+
+function importedPredictionModelLabel(model: ModelArtifact, algorithmName: string): string {
+  const report = recordValue(model.reported_metrics.report);
+  const supplied = Object.keys(recordValue(model.reported_metrics.metrics)).length
+    ? recordValue(model.reported_metrics.metrics)
+    : model.reported_metrics;
+  const multiclass = model.classification_mode === "multiclass" || report.classification_mode === "multiclass";
+  const f1 = multiclass
+    ? modelMetricPercent(report.f1_macro ?? supplied.f1_macro ?? supplied.f1_score)
+    : modelMetricPercent(supplied.f1_score ?? supplied.f1 ?? report.f1_score);
+  const accuracy = modelMetricPercent(supplied.accuracy ?? report.accuracy);
+  const profile = model.feature_contract.toLowerCase().includes("tessera") ? "TESSERA" : model.feature_contract.toLowerCase().includes("sentinel") ? "Sentinel" : null;
+  return [
+    model.display_name,
+    algorithmName,
+    multiclass ? "Multiclase" : "Binario",
+    f1 ? `F1${multiclass ? " macro" : ""} informado ${f1}` : "F1 no informado",
+    accuracy ? `Acc informada ${accuracy}` : null,
+    `${model.feature_names.length} vars.`,
+    profile,
+    model.id.slice(0, 8),
+  ].filter(Boolean).join(" · ");
 }
 
 const DEFAULT_FEATURE_CONTRACT: GeeFeatureContract = "cerezo_sentinel2_50_v1";
@@ -1114,6 +1164,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [selectedLayerId, setSelectedLayerId] = useState<number | null>(null);
   const [activeLayerIds, setActiveLayerIds] = useState<number[]>([]);
   const [geojson, setGeojson] = useState<Record<number, unknown>>({});
+  const layerLoadEpoch = useRef(0);
+  const pendingVectorLoads = useRef(new Map<number, Promise<void>>());
   const [vectorLayerViews, setVectorLayerViews] = useState<Record<number, VectorLayerView>>({});
   const [rasterPreviews, setRasterPreviews] = useState<Record<number, string>>({});
   const [previewBandSelections, setPreviewBandSelections] = useState<Record<number, number[]>>({});
@@ -1173,6 +1225,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [predictionCancelBusy, setPredictionCancelBusy] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [successToast, setSuccessToast] = useState<{ id: number; message: string } | null>(null);
+  const successToastSequenceRef = useRef(0);
   const [showUserAdmin, setShowUserAdmin] = useState(false);
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [geeConnectionHelpOpen, setGeeConnectionHelpOpen] = useState(false);
@@ -1203,6 +1257,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [geeStackBufferM, setGeeStackBufferM] = useState("0");
   const [geeStackFeatureContract, setGeeStackFeatureContract] = useState<GeeFeatureContract>(DEFAULT_FEATURE_CONTRACT);
   const [geeDatasetFeatureContract, setGeeDatasetFeatureContract] = useState<DatasetFeatureContract>(DEFAULT_FEATURE_CONTRACT);
+  const [geeTesseraClassificationMode, setGeeTesseraClassificationMode] = useState<ClassificationMode>("binary");
   const [geeTesseraCoordinateConsent, setGeeTesseraCoordinateConsent] = useState(false);
   const [geeStackAssetInfo, setGeeStackAssetInfo] = useState<GeeAsset | null>(null);
   const [geeStackAssetBusy, setGeeStackAssetBusy] = useState(false);
@@ -1245,6 +1300,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const driveExportAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const resourceDeleteCancelRef = useRef<HTMLButtonElement>(null);
+
+  function showSuccessToast(message: string) {
+    successToastSequenceRef.current += 1;
+    setSuccessToast({ id: successToastSequenceRef.current, message });
+  }
 
   useEffect(() => {
     setLayerColorOverrides(project ? readLayerColors(auth.user.id, project.id) : {});
@@ -1317,6 +1377,18 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [auth.token]);
 
   useEffect(() => {
+    layerLoadEpoch.current += 1;
+    pendingVectorLoads.current.clear();
+    setLayers([]);
+    setSelectedLayerId(null);
+    setActiveLayerIds([]);
+    setGeojson({});
+    setVectorLayerViews({});
+    setRasterPreviews((current) => {
+      Object.values(current).forEach((url) => URL.revokeObjectURL(url));
+      return {};
+    });
+    setPreviewBandSelections({});
     setPredictionJob(null);
     setMosaicUploadError("");
     setLayerRenameTarget(null);
@@ -1461,6 +1533,14 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [error]);
 
   useEffect(() => {
+    if (!successToast) return;
+    const timer = window.setTimeout(() => {
+      setSuccessToast((current) => current?.id === successToast.id ? null : current);
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [successToast]);
+
+  useEffect(() => {
     if (!activeExperimentIds.length) return;
     let cancelled = false;
     let timer: number | undefined;
@@ -1572,7 +1652,6 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           timer = window.setTimeout(poll, 2500);
           return;
         }
-        setActiveTesseraPreparationId(null);
         if (current.status === "succeeded") {
           const layerId = Number(current.parameters.result_layer_id);
           if (Number.isFinite(layerId) && layerId > 0) {
@@ -1587,9 +1666,15 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               const bounds = getLayerBounds(preparedLayer);
               if (bounds) setFitBounds(bounds);
               loadRasterPreview(preparedLayer).catch((err) => setError(err.message));
+              showSuccessToast("El GeoTIFF TESSERA se agregó a las capas y quedó seleccionado. Ya puedes ejecutar la predicción.");
+            } else {
+              setError("La preparación terminó, pero no apareció la capa generada en el catálogo. Intenta actualizar las capas o revisa el historial TESSERA.");
             }
+          } else {
+            setError("La preparación terminó, pero no devolvió el identificador de la capa generada.");
           }
         }
+        setActiveTesseraPreparationId((activeId) => activeId === current.id ? null : activeId);
       } catch {
         if (!cancelled) timer = window.setTimeout(poll, 5000);
       }
@@ -1987,6 +2072,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         job = await createTesseraDataset(auth.token, project.id, {
           ...source,
           feature_contract: geeDatasetFeatureContract,
+          classification_mode: geeTesseraClassificationMode,
           reference_year: 2024,
           feature_suffix: "23",
           allow_coordinate_transfer: true,
@@ -2230,21 +2316,38 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
 
   async function loadVector(layer: Layer) {
     if (geojson[layer.id]) return;
-    const response = await fetch(layerUrl(layer), { headers: { Authorization: `Bearer ${auth.token}` } });
-    if (!response.ok) throw new Error("No se pudo leer el GeoJSON");
-    const payload = await response.json();
-    setGeojson((current) => ({ ...current, [layer.id]: payload }));
+    const pending = pendingVectorLoads.current.get(layer.id);
+    if (pending) return pending;
+    const epoch = layerLoadEpoch.current;
+    const request = (async () => {
+      const response = await fetch(layerUrl(layer), { headers: { Authorization: `Bearer ${auth.token}` } });
+      if (!response.ok) throw new Error("No se pudo leer el GeoJSON");
+      const payload = await response.json();
+      if (epoch === layerLoadEpoch.current) {
+        setGeojson((current) => epoch === layerLoadEpoch.current ? { ...current, [layer.id]: payload } : current);
+      }
+    })();
+    pendingVectorLoads.current.set(layer.id, request);
+    try { await request; }
+    finally { if (pendingVectorLoads.current.get(layer.id) === request) pendingVectorLoads.current.delete(layer.id); }
   }
 
   async function loadRasterPreview(layer: Layer, bands?: number[], force = false) {
     if (!layer.preview_url || (!force && rasterPreviews[layer.id])) return;
+    const epoch = layerLoadEpoch.current;
     const response = await fetch(layerUrl(layer, true, bands), { headers: { Authorization: `Bearer ${auth.token}` } });
     if (!response.ok) throw new Error("No se pudo leer el preview raster");
     const blob = await response.blob();
+    if (epoch !== layerLoadEpoch.current) return;
     const nextPreview = URL.createObjectURL(blob);
-    const previousPreview = rasterPreviews[layer.id];
-    setRasterPreviews((current) => ({ ...current, [layer.id]: nextPreview }));
-    if (previousPreview) URL.revokeObjectURL(previousPreview);
+    setRasterPreviews((current) => {
+      if (epoch !== layerLoadEpoch.current) {
+        URL.revokeObjectURL(nextPreview);
+        return current;
+      }
+      if (current[layer.id]) URL.revokeObjectURL(current[layer.id]);
+      return { ...current, [layer.id]: nextPreview };
+    });
   }
 
   async function applyRasterPreviewBands(layer: Layer, bands: number[]) {
@@ -2430,9 +2533,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     }
   }
 
-  function handleMapFeatureSelect(layer: Layer, feature: unknown) {
+  const handleMapFeatureSelect = useCallback((layer: Layer, feature: unknown) => {
     setSelectedMapFeature({ layer, feature });
-  }
+  }, []);
 
   function selectLayer(layer: Layer) {
     setSelectedLayerId(layer.id);
@@ -2458,13 +2561,28 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const activeLayers = useMemo(() => orderedLayers.filter((layer) => activeLayerIds.includes(layer.id)), [orderedLayers, activeLayerIds]);
   const latestPrediction = predictions[0] || null;
   const selectedTrainingDataset = datasets.find((dataset) => dataset.id === trainingDatasetId);
+  const selectedTrainingDatasetMode = selectedTrainingDataset?.schema.classification_mode || "binary";
+  useEffect(() => { setClassificationMode(selectedTrainingDatasetMode); }, [trainingDatasetId, selectedTrainingDatasetMode]);
+  const trainingDatasetUsesTessera = isTesseraDatasetFeatureContract(String(selectedTrainingDataset?.schema.feature_contract || "") as DatasetFeatureContract);
+  const selectedDatasetUsesTesseraOnly = geeDatasetFeatureContract === "cerezo_tessera_v1_1_dclimate_2024_128_v1";
   const trainingColumns = (selectedTrainingDataset?.schema.columns || []).map((column) => typeof column === "string" ? column : column.name).filter(Boolean);
   const selectedTrainingTarget = trainingTargetOverride || (trainingColumns.includes("especie_original") ? "especie_original" : selectedTrainingDataset?.schema.target_column || "");
-  const trainingClassDistribution = selectedTrainingTarget === "especie_original" ? selectedTrainingDataset?.schema.source_label_distribution : selectedTrainingDataset?.schema.target_column === selectedTrainingTarget ? selectedTrainingDataset?.schema.class_distribution : undefined;
+  const trainingClassDistribution = selectedTrainingTarget === "especie_original"
+    ? selectedTrainingDataset?.schema.source_label_distribution || selectedTrainingDataset?.schema.class_distribution_sample
+    : selectedTrainingDataset?.schema.target_column === selectedTrainingTarget ? selectedTrainingDataset?.schema.class_distribution : undefined;
   const availableTrainingClasses = Object.keys(trainingClassDistribution || {});
   const [predictionModelKind, predictionModelId] = (predictionModelSelection || "").split(":", 2);
   const selectedPredictionExperiment = predictionModelKind === "experiment" ? experiments.find((item) => item.id === predictionModelId) : undefined;
   const selectedPredictionArtifact = predictionModelKind === "artifact" ? importedModels.find((item) => item.id === predictionModelId) : undefined;
+  const selectedPredictionModelLabel = selectedPredictionExperiment
+    ? predictionExperimentLabel(
+      selectedPredictionExperiment,
+      algorithms.find((algorithm) => algorithm.id === selectedPredictionExperiment.algorithm_id)?.display_name || selectedPredictionExperiment.algorithm_id,
+      datasets.find((dataset) => dataset.id === selectedPredictionExperiment.dataset_id),
+    )
+    : selectedPredictionArtifact
+      ? importedPredictionModelLabel(selectedPredictionArtifact, algorithms.find((algorithm) => algorithm.id === selectedPredictionArtifact.algorithm_id)?.display_name || selectedPredictionArtifact.algorithm_id)
+      : "";
   const experimentFeatureContract = selectedPredictionExperiment?.parameters.feature_contract;
   const selectedTesseraContract = (typeof experimentFeatureContract === "string" ? experimentFeatureContract : selectedPredictionArtifact?.feature_contract) || "";
   const selectedPredictionArtifactId = selectedPredictionExperiment?.model_artifact_id || selectedPredictionArtifact?.id || "";
@@ -2607,19 +2725,21 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <form className="gee-stack-form dataset-gee-form" onSubmit={handleGeeDataset}>
                 <div className="training-label">Parámetros de muestreo <span>Selecciona el perfil de imágenes para el ciclo anual</span></div>
                 <DatasetFeatureContractSelect value={geeDatasetFeatureContract} onChange={(value) => { setGeeDatasetFeatureContract(value); setGeeTesseraCoordinateConsent(false); }} />
+                {isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && <label className="gee-label">Tipo de dataset TESSERA<select value={geeTesseraClassificationMode} onChange={(event) => setGeeTesseraClassificationMode(event.target.value as ClassificationMode)} disabled={geeBusy || hasActiveGeeOperation}><option value="binary">Binario · cerezo frente al resto</option><option value="multiclass">Multiclase · conservar cada especie</option></select><small>En multiclase, cada etiqueta de «{geeLabelProperty || "ESPECIE"}» queda como clase propia. Se conservan los nombres originales para que puedas elegir clases al entrenar; revisa mayúsculas, espacios y variantes de escritura antes de generar el dataset.</small></label>}
                 <div className="gee-grid">
                   <label className="gee-label">Año de imágenes<input type="number" min="2015" max="2100" value={isTesseraDatasetFeatureContract(geeDatasetFeatureContract) ? "2024" : geeReferenceYear} onChange={(event) => setGeeReferenceYear(event.target.value)} disabled={isTesseraDatasetFeatureContract(geeDatasetFeatureContract)} /></label>
-                  <label className="gee-label">Nubes máximas %<input type="number" min="0" max="100" value={geeCloudFilter} onChange={(event) => setGeeCloudFilter(event.target.value)} /></label>
-                  <label className="gee-label">Resolución m<input type="number" min="10" max="1000" value={geeScale} onChange={(event) => setGeeScale(event.target.value)} /></label>
+                  <label className="gee-label">Nubes máximas %<input type="number" min="0" max="100" value={geeCloudFilter} onChange={(event) => setGeeCloudFilter(event.target.value)} disabled={selectedDatasetUsesTesseraOnly} /></label>
+                  <label className="gee-label">Resolución m<input type="number" min="10" max="1000" value={geeScale} onChange={(event) => setGeeScale(event.target.value)} disabled={selectedDatasetUsesTesseraOnly} /></label>
                 </div>
+                {selectedDatasetUsesTesseraOnly && <p className="dataset-builder-note">El perfil Tessera de 128 variables usa embeddings anuales ya calculados; el filtro de nubes y la resolución Sentinel no aplican. Los puntos se generan sobre los polígonos etiquetados.</p>}
                 <label className="gee-label">Campo con especie/clase<input value={geeLabelProperty} onChange={(event) => setGeeLabelProperty(event.target.value)} /></label>
-                <label className="gee-label">Valor de la clase positiva<input value={geePositiveLabel} onChange={(event) => setGeePositiveLabel(event.target.value)} /></label>
+                {(!isTesseraDatasetFeatureContract(geeDatasetFeatureContract) || geeTesseraClassificationMode === "binary") && <label className="gee-label">Valor de la clase positiva<input value={geePositiveLabel} onChange={(event) => setGeePositiveLabel(event.target.value)} /></label>}
                 <label className="gee-label">Puntos por polígono<input type="number" min="1" max="500" value={geePointsPerFeature} onChange={(event) => { setGeePointsPerFeature(event.target.value); setGeeTesseraCoordinateConsent(false); }} /></label>
-                {isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && <label className="evaluation-attestation"><input type="checkbox" checked={geeTesseraCoordinateConsent} onChange={(event) => setGeeTesseraCoordinateConsent(event.target.checked)} disabled={geeBusy || hasActiveGeeOperation} /><span>Autorizo esta generación: se consultarán las coordenadas de los puntos de entrenamiento con la fuente pública TESSERA (data.source.coop) para obtener sus embeddings. Esta autorización se aplica solo a esta generación.</span></label>}
-                <p className="dataset-builder-note">Para reducir falsos positivos, incluye polígonos etiquetados de casas, caminos, suelo desnudo y otros cultivos como negativos. Todo valor distinto de la clase positiva se aprende como “no cerezo”; mantén polígonos completos separados para validar.</p>
+                {isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && <label className="evaluation-attestation"><input type="checkbox" checked={geeTesseraCoordinateConsent} onChange={(event) => setGeeTesseraCoordinateConsent(event.target.checked)} disabled={geeBusy || hasActiveGeeOperation} /><span>Autorizo esta generación: GeoCrop procesa las coordenadas localmente para leer los bloques necesarios del catálogo público TESSERA (data.source.coop). Las solicitudes HTTP pueden revelar qué bloques geográficos se consultaron; el servicio no recibe las etiquetas, los valores Sentinel, el CSV ni el ID del asset.</span></label>}
+                {isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && geeTesseraClassificationMode === "multiclass" ? <p className="dataset-builder-note">El dataset conservará las especies identificadas en «{geeLabelProperty || "ESPECIE"}» como etiquetas independientes. La columna auxiliar «clase» conserva CEREZO=1/resto=0; el entrenamiento multiclase usa «especie_original». Revisa las etiquetas y procura tener al menos tres polígonos por especie para permitir entrenamiento y validación espacial.</p> : <p className="dataset-builder-note">Para reducir falsos positivos, incluye polígonos etiquetados de casas, caminos, suelo desnudo y otros cultivos como negativos. Todo valor distinto de la clase positiva se aprende como “no cerezo”; mantén polígonos completos separados para validar.</p>}
                 {(!geeStatus || geeStatus.status === "unconfigured") && <p className="dataset-builder-note">Conecta y configura Earth Engine en la sección “Google Earth Engine” para generar el CSV.</p>}
                 {hasActiveGeeOperation && <small className="gee-operation-note">GEE está ocupado con {geeJobTitle(activeGeeOperation!)}. Cancela esa operación o espera a que termine para iniciar otra.</small>}
-                <button className="primary-button compact-button" disabled={geeBusy || hasActiveGeeOperation || !geeStatus || geeStatus.status === "unconfigured" || !geeDatasetSourceReady || !geeLabelProperty.trim() || !geePositiveLabel.trim() || (isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && !geeTesseraCoordinateConsent)}>{geeBusy ? "Iniciando…" : hasActiveGeeOperation ? "GEE ocupado" : isTesseraDatasetFeatureContract(geeDatasetFeatureContract) ? "Generar dataset de embeddings TESSERA" : "Generar dataset CSV con GEE"}</button>
+                <button className="primary-button compact-button" disabled={geeBusy || hasActiveGeeOperation || !geeStatus || geeStatus.status === "unconfigured" || !geeDatasetSourceReady || !geeLabelProperty.trim() || ((!isTesseraDatasetFeatureContract(geeDatasetFeatureContract) || geeTesseraClassificationMode === "binary") && !geePositiveLabel.trim()) || (isTesseraDatasetFeatureContract(geeDatasetFeatureContract) && !geeTesseraCoordinateConsent)}>{geeBusy ? "Iniciando…" : hasActiveGeeOperation ? "GEE ocupado" : isTesseraDatasetFeatureContract(geeDatasetFeatureContract) ? "Generar dataset de embeddings TESSERA" : "Generar dataset CSV con GEE"}</button>
               </form>
             </div></details>}
             <GeeJobStatusPanel job={geeDatasetStatusJob} recentJobs={geeJobs.filter((job) => datasetGenerationJobTypes.includes(job.job_type))} onCancel={handleCancelGeeJob} cancelBusyId={geeCancelBusyId} />
@@ -2630,7 +2750,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                 const linkedCount = experiments.filter((experiment) => experiment.dataset_id === dataset.id).length;
                 const featureCount = dataset.schema.feature_count ?? dataset.schema.numeric_features?.filter((feature) => !["clase", "polygon_id", "system:index"].includes(feature)).length ?? 0;
                 return <div className="dataset-entry" key={dataset.id}>
-                  <button type="button" className={`dataset-row ${trainingDatasetId === dataset.id ? "selected" : ""}`} onClick={() => { setTrainingDatasetId(dataset.id); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); }}><strong>{dataset.name}</strong><small>{dataset.schema.profile_sampled ? "≥ " : ""}{(dataset.schema.row_count_sample ?? 0).toLocaleString("es-CL")} filas · {featureCount} variables{dataset.schema.group_count_sample ? ` · ${dataset.schema.profile_sampled ? "≥ " : ""}${dataset.schema.group_count_sample} parcelas` : ""}</small><span>Target: {dataset.schema.target_column || "por definir"}</span>{linkedCount > 0 && <small className="resource-dependency-note">{linkedCount} modelo(s)/experimento(s) asociado(s); elimínalos primero.</small>}</button>
+                  <button type="button" className={`dataset-row ${trainingDatasetId === dataset.id ? "selected" : ""}`} onClick={() => { setTrainingDatasetId(dataset.id); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); setClassificationMode(dataset.schema.classification_mode || "binary"); }}><strong>{dataset.name}</strong><small>{dataset.schema.profile_sampled ? "≥ " : ""}{(dataset.schema.row_count_sample ?? 0).toLocaleString("es-CL")} filas · {featureCount} variables{dataset.schema.group_count_sample ? ` · ${dataset.schema.profile_sampled ? "≥ " : ""}${dataset.schema.group_count_sample} parcelas` : ""}</small><span>Target: {dataset.schema.target_column || "por definir"}</span>{linkedCount > 0 && <small className="resource-dependency-note">{linkedCount} modelo(s)/experimento(s) asociado(s); elimínalos primero.</small>}</button>
                   <button type="button" className="resource-download-button" aria-label={`Descargar CSV ${dataset.name}`} title="Descargar CSV para inspección" disabled={datasetDownloadBusyId !== null} onClick={() => void handleDatasetDownload(dataset)}><ArrowDown size={14} /></button>
                   <button type="button" className="resource-delete-button" aria-label={`Eliminar dataset ${dataset.name}`} title={linkedCount ? "Elimina primero los modelos asociados" : "Eliminar dataset"} disabled={linkedCount > 0 || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "dataset", dataset })}><Trash2 size={14} /></button>
                 </div>;
@@ -2638,6 +2758,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <form className="training-form" onSubmit={handleTraining}>
                 <label className="training-label" htmlFor="classification-mode">Tipo de clasificación</label>
                 <select id="classification-mode" value={classificationMode} onChange={(event) => { setClassificationMode(event.target.value as ClassificationMode); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); }} disabled={hasActiveTraining || trainingBusy}><option value="binary">Binaria</option><option value="multiclass">Multiclase</option></select>
+                {trainingDatasetUsesTessera && <small className="training-hint">Este perfil TESSERA admite entrenamiento binario o multiclase. Para conservar las especies, usa «especie_original» como columna de clase y deja la selección vacía para incluirlas todas.</small>}
                 {classificationMode === "multiclass" && <>
                   <label className="training-label" htmlFor="training-target">Columna de clase <span>Por defecto se usa especie_original cuando está disponible.</span></label>
                   {trainingColumns.length ? <select id="training-target" value={selectedTrainingTarget} onChange={(event) => { setTrainingTargetOverride(event.target.value); setSelectedClasses([]); setSelectedClassesText(""); }} required><option value="">Selecciona una columna…</option>{trainingColumns.map((column) => <option key={column} value={column}>{column}</option>)}</select> : <input id="training-target" value={selectedTrainingTarget} onChange={(event) => { setTrainingTargetOverride(event.target.value); setSelectedClasses([]); setSelectedClassesText(""); }} placeholder="Nombre de columna" required />}
@@ -2774,14 +2895,15 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                   const storedThreshold = imported?.threshold ?? recordValue(experiment?.metrics).decision_threshold ?? reportThreshold;
                   const resolvedThreshold = Number(storedThreshold);
                   setPredictionThreshold(String(Number.isFinite(resolvedThreshold) && resolvedThreshold >= 0 && resolvedThreshold <= 1 ? resolvedThreshold : 0.5));
-                }} disabled={tesseraPreparationInProgress}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{experiment.algorithm_id} · entrenado aquí · {experiment.id.slice(0, 8)}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{model.display_name} · importado · {model.algorithm_id}</option>)}</select>
+                }} disabled={tesseraPreparationInProgress}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{predictionExperimentLabel(experiment, algorithms.find((algorithm) => algorithm.id === experiment.algorithm_id)?.display_name || experiment.algorithm_id, datasets.find((dataset) => dataset.id === experiment.dataset_id))}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{importedPredictionModelLabel(model, algorithms.find((algorithm) => algorithm.id === model.algorithm_id)?.display_name || model.algorithm_id)}</option>)}</select>
               </div>
+              {selectedPredictionModelLabel && <div className="prediction-model-summary" aria-live="polite"><strong>Modelo seleccionado</strong><span>{selectedPredictionModelLabel}</span><small>F1/Acc corresponden a la validación interna; en multiclase se muestra F1 macro. En modelos importados, las métricas son las informadas en el paquete.</small></div>}
               {tesseraModelSelected && <div className="mosaic-coverage tessera-preparation-panel">
                 <strong>Modelo TESSERA · v1.1/dClimate · 2024</strong>
                 {predictionRasterIsTesseraReady ? <span>Este GeoTIFF ya coincide con el contrato del modelo. Puedes ejecutar la predicción directamente.</span> : <>
                   <span>{expectedTesseraBandCount === 188 ? "Para predecir, se conservarán las 60 bandas Sentinel‑2 + Sentinel‑1 y se añadirán 128 embeddings TESSERA (188 variables en total)." : "Para predecir, hay que añadir 128 embeddings TESSERA a la grilla del TIFF Sentinel‑2 + Sentinel‑1 de 60 bandas."} GeoCrop usará el año validado en este piloto: 2024.</span>
                   {predictionLayerId && tesseraSourceBandCount !== 60 && <span>El raster elegido tiene {tesseraSourceBandCount || 0} bandas. Selecciona el GeoTIFF original Sentinel‑2 + Sentinel‑1 de 60 bandas.</span>}
-                  {predictionInputLayer && <label className="evaluation-attestation"><input type="checkbox" checked={tesseraCoordinateConsent} onChange={(event) => setTesseraCoordinateConsent(event.target.checked)} disabled={tesseraPreparationInProgress} /><span>Autorizo a GeoCrop a enviar solo la extensión geográfica WGS84 de este TIFF a la fuente pública TESSERA (data.source.coop). No se envían píxeles, bandas, etiquetas ni nombres de archivo.</span></label>}
+                  {predictionInputLayer && <label className="evaluation-attestation"><input type="checkbox" checked={tesseraCoordinateConsent} onChange={(event) => setTesseraCoordinateConsent(event.target.checked)} disabled={tesseraPreparationInProgress} /><span>Autorizo la consulta: GeoCrop procesa las coordenadas localmente para leer los bloques necesarios del catálogo público TESSERA (data.source.coop). Las solicitudes HTTP pueden revelar qué bloques geográficos se consultaron; el servicio no recibe los píxeles, bandas, etiquetas ni nombres de archivo.</span></label>}
                   <button type="button" className="secondary-button compact" onClick={handleTesseraPreparation} disabled={!predictionLayerId || !selectedPredictionArtifactId || tesseraSourceBandCount !== 60 || !tesseraCoordinateConsent || tesseraPreparationBusy || tesseraPreparationInProgress}>
                     {tesseraPreparationBusy ? "Enviando preparación…" : tesseraPreparationInProgress ? "Preparación en curso…" : "Preparar GeoTIFF con TESSERA"}
                   </button>
@@ -2852,7 +2974,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           <input ref={layerInputRef} className="file-input" type="file" accept=".geojson,.json,.tif,.tiff,.zip" onChange={handleUpload} disabled={uploadBusy} />
           <input ref={rasterInputRef} className="file-input" type="file" accept=".tif,.tiff,image/tiff" aria-label="GeoTIFF individual para predicción" onChange={handleRasterUpload} disabled={uploadBusy} />
           <input ref={mosaicInputRef} className="file-input" type="file" accept=".zip,application/zip,application/x-zip-compressed" aria-label="ZIP de mosaico GeoTIFF" onChange={handleMosaicUpload} disabled={uploadBusy} />
-          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
+          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} wheelPxPerZoomLevel={120} zoomSnap={0.25} zoomDelta={1} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
             const layerIndex = orderedLayers.findIndex((item) => item.id === layer.id);
             return <MapLayerRenderer
               key={layerPaneName(layer.id)}
@@ -2899,6 +3021,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} geojsonData={geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
           </div>
           {error && <div className="toast-error" role="alert"><span>{error}</span><button type="button" aria-label="Cerrar aviso" onClick={() => setError("")}><X size={15} /></button></div>}
+          {successToast && !error && <div key={successToast.id} className="toast-success" role="status" aria-live="polite" aria-atomic="true"><span aria-hidden="true">✓</span><div><strong>GeoTIFF listo para predecir</strong><span>{successToast.message}</span></div></div>}
           <footer className="statusbar"><span><span className="status-dot" /> API conectada</span><span>Mapa base: {mapBase === "satellite" ? "Satélite · Esri" : "Callejero · OpenStreetMap"}</span><span>Capas: {layers.length}</span><span>Extensión: automática por capa</span></footer>
         </main>
       </div>
