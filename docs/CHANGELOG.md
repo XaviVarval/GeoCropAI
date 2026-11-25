@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-25 — Nombres de datasets y visibilidad del mapa
+
+- Los datasets pueden renombrarse desde el flujo de entrenamiento. La API actualiza
+  solo el nombre de presentación en el proyecto; el CSV, su identificador y los
+  experimentos asociados siguen intactos.
+- El visor guarda las capas visibles por usuario y proyecto en el navegador y
+  restaura esa selección al recargar. Las capas nuevas mantienen su visibilidad
+  inicial; el cambio de proyecto ya no reutiliza capas cargadas por una respuesta
+  tardía del proyecto anterior.
+- Se añadieron pruebas de validación y alcance del cambio de nombre; la SPA
+  compila con TypeScript y Vite.
+
 ## 2026-11-25 — TESSERA multiclase y rendimiento del visor
 
 - El entrenamiento ahora ofrece **Cancelar** en cada experimento activo. La API

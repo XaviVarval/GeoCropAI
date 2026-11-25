@@ -12,6 +12,11 @@ La plataforma se enfoca actualmente en detección de cerezo. GEE conserva el
 stack estacional Sentinel-2 de 50 bandas. El usuario puede cargar su propio CSV
 o GeoTIFF para entrenar y predecir.
 
+Los datasets admiten un nombre de presentación editable sin alterar el CSV ni
+las asociaciones de entrenamiento. La selección de capas visibles se conserva
+por usuario y proyecto en el almacenamiento de este navegador; no se sincroniza
+entre equipos.
+
 El flujo experimental TESSERA v1.1/dClimate 2024 admite datasets de 128
 embeddings o 188 variables combinadas y entrenamiento binario o multiclase.
 En multiclase, `especie_original` es el objetivo y `clase` mantiene la marca

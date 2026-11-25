@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, React
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
 import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
-import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
+import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameDataset, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
 import GeeOAuthClientSettings from "./GeeOAuthClientSettings";
 import { buildNotificationFeed } from "./notifications";
 
@@ -655,6 +655,22 @@ function layerColorStorageKey(userId: number, projectId: number) {
   return `geocrop_layer_colors_v1:${userId}:${projectId}`;
 }
 
+function layerVisibilityStorageKey(userId: number, projectId: number) {
+  return `geocrop_layer_visibility_v1:${userId}:${projectId}`;
+}
+
+function readLayerVisibility(userId: number, projectId: number, layers: Layer[]): number[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(layerVisibilityStorageKey(userId, projectId)) || "null");
+    if (!saved || !Array.isArray(saved.known) || !Array.isArray(saved.active)) throw new Error("Sin preferencias");
+    const known = new Set(saved.known.filter((id: unknown) => Number.isInteger(id)));
+    const active = new Set(saved.active.filter((id: unknown) => Number.isInteger(id)));
+    return layers.filter((layer) => known.has(layer.id) ? active.has(layer.id) : layer.visible).map((layer) => layer.id);
+  } catch {
+    return layers.filter((layer) => layer.visible).map((layer) => layer.id);
+  }
+}
+
 function readLayerColors(userId: number, projectId: number): Record<number, string> {
   try {
     const stored = JSON.parse(localStorage.getItem(layerColorStorageKey(userId, projectId)) || "{}");
@@ -1163,6 +1179,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [layerOrderIds, setLayerOrderIds] = useState<number[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<number | null>(null);
   const [activeLayerIds, setActiveLayerIds] = useState<number[]>([]);
+  const visibilityHydratedProjectRef = useRef<number | null>(null);
   const [geojson, setGeojson] = useState<Record<number, unknown>>({});
   const layerLoadEpoch = useRef(0);
   const pendingVectorLoads = useRef(new Map<number, Promise<void>>());
@@ -1180,6 +1197,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [resourceDeleteTarget, setResourceDeleteTarget] = useState<ResourceDeleteTarget | null>(null);
   const [resourceDeleting, setResourceDeleting] = useState(false);
   const [datasetDownloadBusyId, setDatasetDownloadBusyId] = useState<number | null>(null);
+  const [datasetRenameTarget, setDatasetRenameTarget] = useState<Dataset | null>(null);
+  const [datasetRenameName, setDatasetRenameName] = useState("");
+  const [datasetRenameError, setDatasetRenameError] = useState("");
+  const [renamingDatasetId, setRenamingDatasetId] = useState<number | null>(null);
+  const datasetRenameInputRef = useRef<HTMLInputElement>(null);
   const [layerSelectionMode, setLayerSelectionMode] = useState(false);
   const [selectedForRemovalIds, setSelectedForRemovalIds] = useState<number[]>([]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -1347,6 +1369,16 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [layerRenameTarget, renamingLayerId]);
 
   useEffect(() => {
+    if (!datasetRenameTarget) return;
+    datasetRenameInputRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && renamingDatasetId === null) setDatasetRenameTarget(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [datasetRenameTarget, renamingDatasetId]);
+
+  useEffect(() => {
     if (!resourceDeleteTarget) return;
     resourceDeleteCancelRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -1378,6 +1410,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [auth.token]);
 
   useEffect(() => {
+    visibilityHydratedProjectRef.current = null;
     layerLoadEpoch.current += 1;
     pendingVectorLoads.current.clear();
     setLayers([]);
@@ -1393,6 +1426,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setPredictionJob(null);
     setMosaicUploadError("");
     setLayerRenameTarget(null);
+    setDatasetRenameTarget(null);
     setActiveMapTool(null);
     setMeasurementPoints([]);
     setSelectedMapFeature(null);
@@ -1408,9 +1442,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setGeeStatus(null); setGeeDriveStatus(null); setGeeAssetInfo(null); setGeeStackAssetInfo(null); setGeeJobId(null); setGeeJob(null); setGeeJobs([]); setGeeCancelBusyId(null);
       return;
     }
+    let cancelled = false;
     setActiveExperimentIds([]);
     setTrainingJobs({});
     listLayers(auth.token, project.id).then((items) => {
+      if (cancelled) return;
       setLayers(items);
       setGeeLayerId((current) => items.some((item) => item.id === current && item.layer_type === "vector" && !isGeeAoiLayer(item))
         ? current
@@ -1422,8 +1458,11 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         ? current
         : items.find(isGeeAoiLayer)?.id ?? null);
       setLayerOrderIds(readLayerOrder(auth.user.id, project.id, items));
-      const visible = items.filter((item) => item.visible);
-      setActiveLayerIds(visible.map((item) => item.id));
+      const restoredIds = readLayerVisibility(auth.user.id, project.id, items);
+      const restoredSet = new Set(restoredIds);
+      const visible = items.filter((item) => restoredSet.has(item.id));
+      setActiveLayerIds(restoredIds);
+      visibilityHydratedProjectRef.current = project.id;
       visible.forEach((item) => {
         if (item.layer_type === "vector") loadVector(item).catch((err) => setError(err.message));
         if (item.layer_type === "raster") loadRasterPreview(item).catch((err) => setError(err.message));
@@ -1464,7 +1503,20 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setGeeJob(active || jobs[0] || null);
       setGeeJobId(active?.id || null);
     }).catch((err) => setError(err.message));
-  }, [auth.token, auth.user.id, project]);
+    return () => { cancelled = true; };
+  }, [auth.token, auth.user.id, project?.id]);
+
+  useEffect(() => {
+    if (!project || visibilityHydratedProjectRef.current !== project.id) return;
+    const known = layers.map((layer) => layer.id);
+    const available = new Set(known);
+    const active = activeLayerIds.filter((id) => available.has(id));
+    try {
+      localStorage.setItem(layerVisibilityStorageKey(auth.user.id, project.id), JSON.stringify({ known, active }));
+    } catch {
+      // The map remains usable when browser storage is unavailable.
+    }
+  }, [auth.user.id, project?.id, layers, activeLayerIds]);
 
   useEffect(() => {
     const activeJobs = evaluationJobs.filter((job) => job.status === "queued" || job.status === "running");
@@ -1845,6 +1897,37 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setError(err instanceof Error ? err.message : "No se pudo descargar el CSV");
     } finally {
       setDatasetDownloadBusyId(null);
+    }
+  }
+
+  function openDatasetRename(dataset: Dataset) {
+    setDatasetRenameName(dataset.name);
+    setDatasetRenameError("");
+    setDatasetRenameTarget(dataset);
+  }
+
+  async function handleRenameDataset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!project || !datasetRenameTarget) return;
+    const name = datasetRenameName.trim();
+    if (!name || name.length > 180) {
+      setDatasetRenameError("Escribe un nombre de hasta 180 caracteres.");
+      return;
+    }
+    if (name === datasetRenameTarget.name) {
+      setDatasetRenameTarget(null);
+      return;
+    }
+    setRenamingDatasetId(datasetRenameTarget.id);
+    setDatasetRenameError("");
+    try {
+      const updated = await renameDataset(auth.token, project.id, datasetRenameTarget.id, name);
+      setDatasets((current) => current.map((dataset) => dataset.id === updated.id ? updated : dataset));
+      setDatasetRenameTarget(null);
+    } catch (err) {
+      setDatasetRenameError(err instanceof Error ? err.message : "No se pudo cambiar el nombre del dataset.");
+    } finally {
+      setRenamingDatasetId(null);
     }
   }
 
@@ -2772,6 +2855,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                 const featureCount = dataset.schema.feature_count ?? dataset.schema.numeric_features?.filter((feature) => !["clase", "polygon_id", "system:index"].includes(feature)).length ?? 0;
                 return <div className="dataset-entry" key={dataset.id}>
                   <button type="button" className={`dataset-row ${trainingDatasetId === dataset.id ? "selected" : ""}`} onClick={() => { setTrainingDatasetId(dataset.id); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); setClassificationMode(dataset.schema.classification_mode || "binary"); }}><strong>{dataset.name}</strong><small>{dataset.schema.profile_sampled ? "≥ " : ""}{(dataset.schema.row_count_sample ?? 0).toLocaleString("es-CL")} filas · {featureCount} variables{dataset.schema.group_count_sample ? ` · ${dataset.schema.profile_sampled ? "≥ " : ""}${dataset.schema.group_count_sample} parcelas` : ""}</small><span>Target: {dataset.schema.target_column || "por definir"}</span>{linkedCount > 0 && <small className="resource-dependency-note">{linkedCount} modelo(s)/experimento(s) asociado(s); elimínalos primero.</small>}</button>
+                  <button type="button" className="resource-rename-button" aria-label={`Renombrar dataset ${dataset.name}`} title="Cambiar nombre del dataset" onClick={() => openDatasetRename(dataset)}><Pencil size={14} /></button>
                   <button type="button" className="resource-download-button" aria-label={`Descargar CSV ${dataset.name}`} title="Descargar CSV para inspección" disabled={datasetDownloadBusyId !== null} onClick={() => void handleDatasetDownload(dataset)}><ArrowDown size={14} /></button>
                   <button type="button" className="resource-delete-button" aria-label={`Eliminar dataset ${dataset.name}`} title={linkedCount ? "Elimina primero los modelos asociados" : "Eliminar dataset"} disabled={linkedCount > 0 || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "dataset", dataset })}><Trash2 size={14} /></button>
                 </div>;
@@ -3070,6 +3154,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       })()}
       {predictionDeleteTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !predictionDeleting) setPredictionDeleteTarget(null); }}><section className="modal-card delete-resource-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-prediction-title"><div className="modal-heading"><div><p className="eyebrow">Eliminar predicción</p><h2 id="delete-prediction-title">¿Eliminar la predicción {predictionDeleteTarget.id.slice(0, 8)}?</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setPredictionDeleteTarget(null)} disabled={predictionDeleting}><X /></button></div><p className="delete-layer-copy">Se borrarán su registro y las capas/resultados que generó. La imagen de entrada, los datasets y los modelos se conservarán.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setPredictionDeleteTarget(null)} disabled={predictionDeleting}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeletePrediction} disabled={predictionDeleting}>{predictionDeleting ? "Eliminando…" : "Eliminar predicción"}</button></div></section></div>}
       {evaluationDeleteTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !evaluationDeletingId) setEvaluationDeleteTarget(null); }}><section className="modal-card delete-resource-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-evaluation-title"><div className="modal-heading"><div><p className="eyebrow">Eliminar registro</p><h2 id="delete-evaluation-title">¿Quitar esta evaluación del historial?</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setEvaluationDeleteTarget(null)} disabled={evaluationDeletingId !== null}><X /></button></div><p className="delete-layer-copy">Se eliminará el reporte del historial. La predicción, el modelo y las capas del mapa no se modificarán.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setEvaluationDeleteTarget(null)} disabled={evaluationDeletingId !== null}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeleteModelEvaluation} disabled={evaluationDeletingId !== null}>{evaluationDeletingId ? "Eliminando…" : "Eliminar registro"}</button></div></section></div>}
+      {datasetRenameTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && renamingDatasetId === null) setDatasetRenameTarget(null); }}><form className="modal-card layer-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="dataset-rename-title" onSubmit={handleRenameDataset}><div className="modal-heading"><div><p className="eyebrow">Nombre del dataset</p><h2 id="dataset-rename-title">Renombrar dataset</h2></div><button type="button" className="icon-button" aria-label="Cerrar edición del nombre" onClick={() => setDatasetRenameTarget(null)} disabled={renamingDatasetId !== null}><X /></button></div><p className="delete-layer-copy" id="dataset-rename-description">El CSV, las muestras y los modelos asociados se conservan.</p><label className="layer-rename-field" htmlFor="dataset-rename-name">Nombre del dataset<input ref={datasetRenameInputRef} id="dataset-rename-name" type="text" value={datasetRenameName} onChange={(event) => { setDatasetRenameName(event.target.value); setDatasetRenameError(""); }} maxLength={180} required aria-describedby={datasetRenameError ? "dataset-rename-description dataset-rename-error" : "dataset-rename-description"} aria-invalid={Boolean(datasetRenameError)} disabled={renamingDatasetId !== null} /></label><small className="layer-rename-counter">{datasetRenameName.length}/180 caracteres</small>{datasetRenameError && <p className="layer-rename-error" id="dataset-rename-error" role="alert">{datasetRenameError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setDatasetRenameTarget(null)} disabled={renamingDatasetId !== null}>Cancelar</button><button type="submit" className="primary-button" disabled={renamingDatasetId !== null || !datasetRenameName.trim() || datasetRenameName.trim() === datasetRenameTarget.name}>{renamingDatasetId === datasetRenameTarget.id ? "Guardando…" : "Guardar nombre"}</button></div></form></div>}
       {layerRenameTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && renamingLayerId === null) setLayerRenameTarget(null); }}><form className="modal-card layer-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="layer-rename-title" onSubmit={handleRenameLayer}><div className="modal-heading"><div><p className="eyebrow">Nombre visible de la capa</p><h2 id="layer-rename-title">Renombrar capa</h2></div><button type="button" className="icon-button" aria-label="Cerrar edición del nombre" onClick={() => setLayerRenameTarget(null)} disabled={renamingLayerId !== null}><X /></button></div><p className="delete-layer-copy" id="layer-rename-description">El cambio solo modifica el nombre que aparece en GeoCrop. El archivo geoespacial y sus datos se conservan.</p><label className="layer-rename-field" htmlFor="layer-rename-name">Nombre de la capa<input ref={layerRenameInputRef} id="layer-rename-name" type="text" value={layerRenameName} onChange={(event) => { setLayerRenameName(event.target.value); setLayerRenameError(""); }} maxLength={180} required aria-describedby={layerRenameError ? "layer-rename-description layer-rename-error" : "layer-rename-description"} aria-invalid={Boolean(layerRenameError)} disabled={renamingLayerId !== null} /></label><small className="layer-rename-counter">{layerRenameName.length}/180 caracteres</small>{layerRenameError && <p className="layer-rename-error" id="layer-rename-error" role="alert">{layerRenameError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setLayerRenameTarget(null)} disabled={renamingLayerId !== null}>Cancelar</button><button type="submit" className="primary-button" disabled={renamingLayerId !== null || !layerRenameName.trim() || layerRenameName.trim() === layerRenameTarget.name}>{renamingLayerId === layerRenameTarget.id ? "Guardando…" : "Guardar nombre"}</button></div></form></div>}
       {layerDeleteTarget && <div className="modal-backdrop"><section className="modal-card delete-layer-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-layer-title"><div className="modal-heading"><div><p className="eyebrow">{layerDeleteTarget.length > 1 ? "Eliminar capas" : "Eliminar capa"}</p><h2 id="delete-layer-title">{layerDeleteTarget.length > 1 ? `¿Eliminar ${layerDeleteTarget.length} capas?` : `¿Quitar “${layerDeleteTarget[0].name}”?`}</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setLayerDeleteTarget(null)} disabled={removingLayerId !== null}><X /></button></div>{layerDeleteTarget.length > 1 && <ul className="delete-layer-list">{layerDeleteTarget.slice(0, 4).map((layer) => <li key={layer.id} title={layer.name}>{layer.name}</li>)}{layerDeleteTarget.length > 4 && <li>y {layerDeleteTarget.length - 4} más…</li>}</ul>}<p className="delete-layer-copy">Se quitarán las capas seleccionadas de este proyecto y se limpiarán sus archivos locales no compartidos. La operación se cancela completa si alguna capa está protegida por una predicción guardada.</p><div className="modal-actions"><button ref={deleteCancelRef} type="button" className="secondary-button" onClick={() => setLayerDeleteTarget(null)} disabled={removingLayerId !== null}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeleteLayer} disabled={removingLayerId !== null}>{removingLayerId !== null ? "Eliminando…" : layerDeleteTarget.length > 1 ? `Eliminar ${layerDeleteTarget.length} capas` : "Eliminar capa"}</button></div></section></div>}
       {showProjectForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowProjectForm(false); }}><form className="modal-card" onSubmit={handleCreateProject}><div className="modal-heading"><div><p className="eyebrow">Nuevo contexto</p><h2>Crear proyecto</h2></div><button type="button" className="icon-button" onClick={() => setShowProjectForm(false)}><X /></button></div><label>Nombre<input value={projectName} onChange={(e) => setProjectName(e.target.value)} required minLength={2} autoFocus /></label><label>Descripción <span className="optional">opcional</span><textarea value={projectDescription} onChange={(e) => setProjectDescription(e.target.value)} rows={3} /></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowProjectForm(false)}>Cancelar</button><button className="primary-button">Crear proyecto</button></div></form></div>}

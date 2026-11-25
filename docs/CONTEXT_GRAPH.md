@@ -12,6 +12,11 @@ próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
 
 ## Cambios vigentes al 2026-11-25
 
+- La API permite cambiar el nombre visible de un dataset dentro de su proyecto.
+  El CSV y los experimentos siguen vinculados por ID. La SPA guarda las capas
+  activas por usuario y proyecto en `localStorage` y restaura la selección tras
+  recargar; las capas recién creadas usan su visibilidad inicial.
+
 - GeoCrop Studio ofrece TESSERA 128 o Sentinel-2 + Sentinel-1 + TESSERA 188
   para dataset binario o multiclase. En multiclase conserva cada
   `especie_original`; `clase` sigue siendo el indicador auxiliar CEREZO=1/resto=0.

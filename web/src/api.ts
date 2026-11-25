@@ -213,6 +213,9 @@ export function uploadMosaic(token: string, projectId: number, file: File) {
 export function listDatasets(token: string, projectId: number) {
   return request<Dataset[]>(`/api/v1/projects/${projectId}/datasets`, {}, token);
 }
+export function renameDataset(token: string, projectId: number, datasetId: number, name: string) {
+  return request<Dataset>(`/api/v1/projects/${projectId}/datasets/${datasetId}`, { method: "PATCH", body: JSON.stringify({ name }) }, token);
+}
 export async function downloadDataset(token: string, projectId: number, datasetId: number) {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);

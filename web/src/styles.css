@@ -149,11 +149,13 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
 .algorithm-chip.unavailable { cursor: help; }
 .tool-note { margin: 7px 0 0; color: #9aa6a4; font-size: 10px; line-height: 1.45; }
 .dataset-list { display: grid; gap: 4px; }
-.dataset-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 3px; }
+.dataset-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 3px; }
 .dataset-row { display: grid; width: 100%; gap: 4px; padding: 9px; border: 1px solid transparent; background: transparent; text-align: left; font-size: 11px; border-radius: 5px; color: var(--ink); }
 .dataset-row:hover, .dataset-row.selected { background: #29363a; border-color: #3e6b5c; }
 .dataset-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dataset-row small, .dataset-row span { color: #a2aeac; font-size: 10px; font-weight: 500; }
+.resource-rename-button { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #aab8b4; }
+.resource-rename-button:hover { border-color: #3e6b5c; background: #233a32; color: #a1f1d0; }
 .resource-download-button { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #75d9b2; }
 .resource-download-button:hover:not(:disabled) { border-color: #3e6b5c; background: #233a32; color: #a1f1d0; }
 .resource-download-button:disabled { opacity: .42; }

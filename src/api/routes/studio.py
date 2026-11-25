@@ -75,6 +75,7 @@ from src.api.v1_schemas import (
     BulkLayerDeleteRequest,
     BulkLayerDeleteView,
     DatasetView,
+    DatasetRenameRequest,
     GeeAssetInspectRequest,
     GeeAssetView,
     GeeDatasetRequest,
@@ -1119,6 +1120,30 @@ def list_datasets(project_id: int, user: StudioUser = Depends(current_user), db:
     _project_for_user(db, project_id, user)
     rows = db.query(StudioDataset).filter(StudioDataset.project_id == project_id).order_by(StudioDataset.created_at.desc()).all()
     return [_dataset_view(row) for row in rows]
+
+
+@router.patch("/projects/{project_id}/datasets/{dataset_id}", response_model=DatasetView)
+def rename_dataset(
+    project_id: int,
+    dataset_id: int,
+    request: DatasetRenameRequest,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _project_for_user(db, project_id, user)
+    name = request.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El nombre del dataset no puede quedar vacío.")
+    dataset = db.query(StudioDataset).filter(
+        StudioDataset.id == dataset_id,
+        StudioDataset.project_id == project_id,
+    ).first()
+    if dataset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset no encontrado en el proyecto")
+    dataset.name = name
+    db.commit()
+    db.refresh(dataset)
+    return _dataset_view(dataset)
 
 
 @router.get("/projects/{project_id}/datasets/{dataset_id}/download")

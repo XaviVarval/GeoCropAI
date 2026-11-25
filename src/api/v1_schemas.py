@@ -83,6 +83,10 @@ class LayerRenameRequest(BaseModel):
     name: str = Field(min_length=1, max_length=180)
 
 
+class DatasetRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+
+
 class BulkLayerDeleteRequest(BaseModel):
     layer_ids: list[int] = Field(min_length=1, max_length=100)
 

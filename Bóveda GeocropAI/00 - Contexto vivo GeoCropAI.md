@@ -5,6 +5,10 @@
 
 ## Continuidad vigente — 2026-11-25
 
+- Los datasets se pueden renombrar desde entrenamiento sin modificar CSV ni
+  modelos. El visor conserva las capas activas en este navegador por usuario y
+  proyecto y las restaura tras recargar. Las preferencias no viajan entre PCs.
+
 - [[../../docs/guides/TESSERA_END_TO_END.md|TESSERA en GeoCrop Studio]]:
   datasets de 128 o 188 variables en modo binario o multiclase. El modo
   multiclase usa `especie_original`; `clase` permanece como indicador binario
