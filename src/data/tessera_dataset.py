@@ -74,12 +74,14 @@ def _read_header(path: Path) -> list[str]:
     return header
 
 
-def _coordinate_index(path: Path, header: list[str], classification_mode: str) -> tuple[dict, dict]:
+def _coordinate_index(
+    path: Path, header: list[str], classification_mode: str
+) -> tuple[dict[tuple[float, float], str | set[str]], dict]:
     geo_index, polygon_index = header.index(".geo"), header.index("polygon_id")
     class_index = header.index("clase")
     target_index = class_index if classification_mode == "binary" else header.index("especie_original")
-    polygons_by_point: dict[tuple[float, float], set[str]] = defaultdict(set)
-    seen_within_polygon: set[tuple[str, tuple[float, float]]] = set()
+    # Most pixels belong to one polygon: allocate a set only for overlaps.
+    polygons_by_point: dict[tuple[float, float], str | set[str]] = {}
     source_class_counts: dict[str, int] = defaultdict(int)
     repeated_within_polygon = 0
     row_count = 0
@@ -104,23 +106,32 @@ def _coordinate_index(path: Path, header: list[str], classification_mode: str) -
                     source_class_counts[label] += 1
             if not polygon_id:
                 raise ValueError(f"La fila {row_count} no tiene polygon_id; no se puede validar el solapamiento espacial.")
-            pair = (polygon_id, point_key)
-            if pair in seen_within_polygon:
+            polygons = polygons_by_point.get(point_key)
+            if polygons is None:
+                polygons_by_point[point_key] = polygon_id
+            elif isinstance(polygons, str):
+                if polygons == polygon_id:
+                    repeated_within_polygon += 1
+                else:
+                    polygons_by_point[point_key] = {polygons, polygon_id}
+            elif polygon_id in polygons:
                 repeated_within_polygon += 1
             else:
-                seen_within_polygon.add(pair)
-                polygons_by_point[point_key].add(polygon_id)
+                polygons.add(polygon_id)
     if not row_count:
         raise ValueError("Earth Engine no devolvió muestras para construir el dataset.")
-    shared_points = {point for point, polygons in polygons_by_point.items() if len(polygons) > 1}
+    shared_count = 0
+    shared_polygon_rows = 0
+    for polygons in polygons_by_point.values():
+        if isinstance(polygons, set):
+            shared_count += 1
+            shared_polygon_rows += len(polygons)
     return polygons_by_point, {
         "source_rows": row_count,
         "source_class_counts": dict(source_class_counts),
         "rows_removed_as_within_polygon_duplicates": repeated_within_polygon,
-        "shared_pixel_coordinates_removed": len(shared_points),
-        "rows_removed_for_cross_polygon_pixel_sharing": sum(
-            len(polygons_by_point[point]) for point in shared_points
-        ),
+        "shared_pixel_coordinates_removed": shared_count,
+        "rows_removed_for_cross_polygon_pixel_sharing": shared_polygon_rows,
     }
 
 
@@ -154,7 +165,6 @@ def build_dataset(
 
     report(0.04, "Revisando puntos duplicados y polígonos solapados")
     polygons_by_point, cleaning = _coordinate_index(source_path, header, classification_mode)
-    shared_points = {point for point, polygons in polygons_by_point.items() if len(polygons) > 1}
     if feature_contract == TESSERA_CONTRACT:
         feature_names = TESSERA_NAMES
     else:
@@ -184,7 +194,6 @@ def build_dataset(
     dropped_invalid_spectral_by_class: dict[str, int] = defaultdict(int)
     class_counts: dict[str, int] = defaultdict(int)
     class_polygons: dict[str, set[str]] = defaultdict(set)
-    seen_pairs: set[tuple[str, tuple[float, float]]] = set()
     point_chunk: list[tuple[float, float]] = []
     row_chunk: list[list[str]] = []
     with temporary.open("w", encoding="utf-8", newline="") as out_stream:
@@ -256,14 +265,15 @@ def build_dataset(
             for row_number, row in enumerate(reader, start=1):
                 point = _point(row[geo_index], row_number)
                 key = _point_key(point)
-                polygon = row[polygon_index].strip()
-                if key in shared_points:
+                polygons = polygons_by_point.get(key)
+                if isinstance(polygons, set):
                     dropped_shared += 1
                     continue
-                pair = (polygon, key)
-                if pair in seen_pairs:
+                if polygons is None:
                     continue
-                seen_pairs.add(pair)
+                # Consume the first row before validating labels or embeddings,
+                # preserving the original first-duplicate-wins behavior.
+                del polygons_by_point[key]
                 point_chunk.append(point)
                 row_chunk.append(row)
                 if len(row_chunk) >= CHUNK_ROWS:

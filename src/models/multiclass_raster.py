@@ -6,6 +6,7 @@ from concurrent.futures import CancelledError
 import json
 import math
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -115,6 +116,7 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
         counts = np.zeros(len(classes), dtype=np.int64)
         pixels_by_row = [{} for _ in classes]
         valid_pixels = polygon_count = done = 0
+        timings = {"read_seconds": 0.0, "model_seconds": 0.0, "vector_seconds": 0.0, "write_seconds": 0.0}
         total_windows = math.ceil(source.width / _SIDE) * math.ceil(source.height / _SIDE)
         profile = dict(driver="GTiff", width=source.width, height=source.height, count=1,
                        crs=source.crs, transform=source.transform, tiled=True,
@@ -129,7 +131,9 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
                     for col in range(0, source.width, _SIDE):
                         _check_cancel(cancellation_check)
                         window = Window(col, row, min(_SIDE, source.width-col), min(_SIDE, source.height-row))
+                        measured_at = time.monotonic()
                         block = source.read(indexes, window=window, masked=True)
+                        timings["read_seconds"] += time.monotonic() - measured_at
                         mask = np.asarray(valid_pixel_mask(block))
                         if mask.shape != block.shape[1:] or mask.dtype != np.bool_:
                             raise ValueError("valid pixel mask must be a boolean array matching the window")
@@ -139,7 +143,9 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
                         n = int(mask.sum())
                         if n:
                             matrix = np.moveaxis(block.data, 0, -1)[mask]
+                            measured_at = time.monotonic()
                             probabilities = np.asarray(model.predict_class_proba(matrix), dtype=np.float64)
+                            timings["model_seconds"] += time.monotonic() - measured_at
                             if (probabilities.shape != (n, len(classes)) or not np.isfinite(probabilities).all()
                                     or np.any((probabilities < 0) | (probabilities > 1))
                                     or not np.allclose(probabilities.sum(axis=1), 1, rtol=0, atol=1e-4)):
@@ -156,6 +162,7 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
                                     for class_id, count in zip(unique, row_counts):
                                         rows = pixels_by_row[int(class_id)]
                                         rows[row + local_row] = rows.get(row + local_row, 0) + int(count)
+                            measured_at = time.monotonic()
                             for geometry, value in shapes(class_array, mask=mask, transform=source.window_transform(window)):
                                 if polygon_count % 128 == 0:
                                     _check_cancel(cancellation_check)
@@ -166,8 +173,11 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
                                     vector.write(",")
                                 json.dump(feature, vector, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
                                 polygon_count += 1
+                            timings["vector_seconds"] += time.monotonic() - measured_at
+                        measured_at = time.monotonic()
                         class_dst.write(class_array, 1, window=window)
                         conf_dst.write(confidence, 1, window=window)
+                        timings["write_seconds"] += time.monotonic() - measured_at
                         done += 1
                         if progress_callback is not None and done < total_windows:
                             progress_callback(done / total_windows, "Clasificando ventanas del GeoTIFF")
@@ -186,7 +196,7 @@ def run_multiclass_raster(source_path, output_dir, model, *, resolve_band_indexe
     result = {**paths, "classes": classes, "class_counts": counts.tolist(),
               "valid_pixels": valid_pixels, "invalid_pixels": total - valid_pixels,
               "total_pixels": total, "polygon_count": polygon_count, "bounds": bounds,
-              "pixels_by_row": pixels_by_row}
+              "pixels_by_row": pixels_by_row, "performance_seconds": timings, "windows": done}
     if progress_callback is not None:
         progress_callback(1.0, "Clasificación raster completada")
     return result

@@ -20,6 +20,7 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -31,7 +32,7 @@ from urllib.parse import unquote
 import numpy as np
 import rasterio
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pyproj import CRS
 from rasterio.features import shapes
 from rasterio.warp import transform_geom
@@ -112,6 +113,10 @@ router = APIRouter(prefix="/api/v1", tags=["GeoCrop Studio"])
 logger = logging.getLogger(__name__)
 _DUMMY_PASSWORD_HASH = hash_password(uuid.uuid4().hex)
 DATA_ROOT = Path(os.environ.get("GEOCROPAI_DATA_DIR", "/app/data"))
+_viewport_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="viewport-index")
+_viewport_lock = threading.Lock()
+_viewport_pending: set[str] = set()
+_viewport_errors: dict[str, tuple[float, str]] = {}
 MAX_LAYER_BYTES = int(os.environ.get("GEOCROPAI_MAX_LAYER_BYTES", str(300 * 1024 * 1024)))
 MAX_RASTER_UPLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_RASTER_UPLOAD_BYTES", str(3 * 1024 * 1024 * 1024)))
 MAX_MOSAIC_UPLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
@@ -1406,6 +1411,8 @@ def _run_training_job(
     worker: multiprocessing.Process | None = None
     events = None
     completed = False
+    started_at = time.monotonic()
+    fit_started_at = None
     model_path = MODEL_ROOT / "projects" / str(project_id) / "experiments" / experiment_id / "model.pkl"
     try:
         job = db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
@@ -1469,6 +1476,7 @@ def _run_training_job(
             name=f"training-{job_id[:8]}",
         )
         worker.start()
+        fit_started_at = time.monotonic()
         metrics = None
         worker_error = None
         while True:
@@ -1489,6 +1497,7 @@ def _run_training_job(
             if not worker.is_alive() and (metrics is not None or worker_error is not None):
                 break
         worker.join(timeout=2)
+        logger.info("training_worker_elapsed job_id=%s seconds=%.3f", job_id, time.monotonic() - fit_started_at)
         if worker_error or metrics is None or worker.exitcode != 0:
             raise RuntimeError(worker_error or f"El proceso de entrenamiento terminó sin resultado (código {worker.exitcode}).")
         from src.models.registry import load_model
@@ -1570,6 +1579,7 @@ def _run_training_job(
             experiment.metrics = {"interruption_reason": "Entrenamiento cancelado por el usuario."} if cancelled else {"error": str(exc)[:1000]}
         db.commit()
     finally:
+        logger.info("training_total_timing job_id=%s seconds=%.3f completed=%s", job_id, time.monotonic() - started_at, completed)
         if worker is not None:
             _stop_training_process(worker)
         if events is not None:
@@ -3036,6 +3046,7 @@ def _run_multiclass_prediction(
         progress_callback=lambda fraction, stage: report_progress(0.04 + 0.84 * fraction, stage),
         cancellation_check=check_cancellation,
     )
+    logger.info("prediction_multiclass_timing job_id=%s windows=%s valid_pixels=%s durations=%s", job_id, result.get("windows"), result["valid_pixels"], result.get("performance_seconds", {}))
     classes_path = Path(result["classes_path"])
     class_areas = []
     with rasterio.open(classes_path) as raster:
@@ -3118,6 +3129,9 @@ def _run_prediction_job(
     probability_path = output_root / "probability.tif"
     binary_path = output_root / "binary.tif"
     vector_path = output_root / "polygons.geojson"
+    started_at = time.monotonic()
+    timing_stage = "inicio"
+    timing_started_at = started_at
     try:
         job = db.query(StudioJob).filter(StudioJob.id == job_id).first()
         prediction = db.query(StudioPrediction).filter(StudioPrediction.id == prediction_id).first()
@@ -3128,6 +3142,7 @@ def _run_prediction_job(
 
         last_progress = 0.0
         last_cancel_check = 0.0
+        operation_times = {"read_seconds": 0.0, "model_seconds": 0.0, "write_seconds": 0.0, "vector_seconds": 0.0}
 
         def check_cancellation(*, force: bool = False) -> None:
             nonlocal last_cancel_check
@@ -3146,11 +3161,15 @@ def _run_prediction_job(
                 cancel_db.close()
 
         def report_progress(progress: float, stage: str, *, force: bool = False) -> None:
-            nonlocal last_progress
+            nonlocal last_progress, timing_stage, timing_started_at
             check_cancellation()
             normalized = min(max(float(progress), last_progress), 0.99)
             if not force and normalized - last_progress < 0.005:
                 return
+            if force and stage != timing_stage:
+                now = time.monotonic()
+                logger.info("prediction_progress_interval job_id=%s stage=%s seconds=%.3f", job_id, timing_stage, now - timing_started_at)
+                timing_stage, timing_started_at = stage, now
             _persist_prediction_progress(job_id, prediction_id, normalized, stage)
             last_progress = normalized
 
@@ -3244,7 +3263,9 @@ def _run_prediction_job(
                             min(window_side, raster_width - col_off),
                             min(window_side, raster_height - row_off),
                         )
+                        measured_at = time.monotonic()
                         block = source.read(ordered_indexes, window=window, masked=True)
+                        operation_times["read_seconds"] += time.monotonic() - measured_at
                         valid_mask = _valid_prediction_pixel_mask(block)
                         pixel_count = int(window.height * window.width)
                         matrix = np.moveaxis(np.asarray(block.data, dtype="float32"), 0, -1).reshape(pixel_count, len(required_features))
@@ -3254,7 +3275,9 @@ def _run_prediction_job(
                         binary = np.full(pixel_count, 255, dtype="uint8")
                         if valid_flat.any():
                             valid_matrix = matrix[valid_flat]
+                            measured_at = time.monotonic()
                             scores = np.asarray(model.predict_proba(valid_matrix), dtype="float32").reshape(-1)
+                            operation_times["model_seconds"] += time.monotonic() - measured_at
                             if scores.size != valid_matrix.shape[0] or not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
                                 raise ValueError("El modelo devolvió probabilidades no finitas o fuera del rango 0–1")
                             probabilities[valid_flat] = scores
@@ -3282,8 +3305,10 @@ def _run_prediction_job(
                         row_start = int(window.row_off)
                         row_end = row_start + int(window.height)
                         positive_pixels_by_row[row_start:row_end] += np.count_nonzero(binary_2d == 1, axis=1)
+                        measured_at = time.monotonic()
                         probability_dst.write(probabilities.reshape(int(window.height), int(window.width)), 1, window=window)
                         binary_dst.write(binary_2d, 1, window=window)
+                        operation_times["write_seconds"] += time.monotonic() - measured_at
                         if window_number == 1 or window_number == total_windows or window_number % progress_stride == 0:
                             report_progress(
                                 0.05 + 0.65 * (window_number / total_windows),
@@ -3298,6 +3323,7 @@ def _run_prediction_job(
                     f"Generando polígonos · {round(fraction * 100)}% de los bloques",
                 )
 
+            measured_at = time.monotonic()
             polygon_count, vector_bounds = _write_prediction_geojson(
                 binary_path,
                 vector_path,
@@ -3305,6 +3331,8 @@ def _run_prediction_job(
                 progress_callback=report_vectorization,
                 cancellation_check=check_cancellation,
             )
+            operation_times["vector_seconds"] += time.monotonic() - measured_at
+            logger.info("prediction_binary_timing job_id=%s windows=%s valid_pixels=%s durations=%s", job_id, window_number, valid_pixels, operation_times)
 
         report_progress(0.89, "Calculando superficie y métricas", force=True)
         total_pixels = raster_width * raster_height
@@ -3439,6 +3467,9 @@ def _run_prediction_job(
             path.unlink(missing_ok=True)
         shutil.rmtree(output_root, ignore_errors=True)
     finally:
+        now = time.monotonic()
+        logger.info("prediction_progress_interval job_id=%s stage=%s seconds=%.3f", job_id, timing_stage, now - timing_started_at)
+        logger.info("prediction_total_timing job_id=%s seconds=%.3f", job_id, now - started_at)
         db.close()
 
 
@@ -5525,6 +5556,69 @@ def delete_prediction(
         logger.exception("No se pudo limpiar el directorio de predicción %s", prediction_id)
     logger.info("prediction_deleted project_id=%s prediction_id=%s user_id=%s", project_id, prediction_id, user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _build_viewport_cache(path: Path, directory: Path, key: str) -> None:
+    from src.api import vector_viewport
+    try:
+        vector_viewport.prepare_cache(path, directory)
+    except vector_viewport.CacheBusyError:
+        pass
+    except Exception:
+        logger.exception("No se pudo indexar la capa para el mapa")
+        with _viewport_lock:
+            _viewport_errors[key] = (time.monotonic(), "No se pudo preparar la capa para el mapa. Vuelve a intentarlo más tarde.")
+    finally:
+        with _viewport_lock:
+            _viewport_pending.discard(key)
+
+
+@router.get("/layers/{layer_id}/viewport")
+def layer_viewport(layer_id: int, bbox: str = Query(max_length=120), user: StudioUser = Depends(current_user), db: Session = Depends(get_db)):
+    from src.api import vector_viewport
+
+    layer = _layer_for_user(db, layer_id, user)
+    if layer.layer_type != "vector":
+        raise HTTPException(status_code=400, detail="La capa seleccionada no es vectorial.")
+    try:
+        values = tuple(float(value) for value in bbox.split(","))
+        if len(values) != 4 or not all(np.isfinite(values)) or not (-180 <= values[0] < values[2] <= 180 and -90 <= values[1] < values[3] <= 90):
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="La extensión del mapa no es válida.") from exc
+    path = Path(layer.storage_path)
+    directory = DATA_ROOT / "viewport_cache"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = str(path.resolve())
+    try:
+        cache = vector_viewport.cache_status(path, directory)
+        if cache.state != "ready":
+            with _viewport_lock:
+                error = _viewport_errors.get(key)
+                if error and time.monotonic() - error[0] < 60:
+                    raise HTTPException(status_code=503, detail=error[1])
+                _viewport_errors.pop(key, None)
+                if cache.state == "missing" and key not in _viewport_pending:
+                    if len(_viewport_pending) >= 8:
+                        return JSONResponse(status_code=202, content={"message": "Esperando turno para preparar la capa…"})
+                    used = sum(item.stat().st_size for item in directory.glob("*.gpkg") if item.is_file())
+                    estimated_space = max(path.stat().st_size * 3, 512 * 1024**2)
+                    if used + estimated_space > 6 * 1024**3 or shutil.disk_usage(directory).free < estimated_space:
+                        raise HTTPException(status_code=503, detail="No hay espacio suficiente para preparar el índice del mapa.")
+                    _viewport_pending.add(key)
+                    _viewport_executor.submit(_build_viewport_cache, path, directory, key)
+            return JSONResponse(status_code=202, content={"message": f"Preparando índice espacial · {cache.features_processed:,} geometrías revisadas…"})
+        result = vector_viewport.query_viewport(path, values, 10000, cache_dir=directory)
+        if result.exceeded:
+            raise HTTPException(status_code=413, detail="Hay demasiadas geometrías en esta vista. Acerca el mapa para mostrarlas.")
+        return result.geojson
+    except vector_viewport.ResourceLimitError as exc:
+        raise HTTPException(status_code=413, detail="Esta vista contiene demasiados datos. Acerca el mapa para mostrarlos.") from exc
+    except (vector_viewport.CacheNotReadyError, vector_viewport.SourceChangedError) as exc:
+        raise HTTPException(status_code=409, detail="La capa cambió mientras se preparaba. Mueve el mapa para volver a cargarla.") from exc
+    except OSError as exc:
+        logger.exception("No se pudo leer la capa para el mapa")
+        raise HTTPException(status_code=503, detail="No se pudo leer la capa para el mapa.") from exc
 
 
 @router.get("/layers/{layer_id}/content")

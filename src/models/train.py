@@ -10,6 +10,7 @@ Earth Engine. Adaptado de modelo_Vargas/02_train_model_v2.py.
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from typing import Any, Callable, Optional
 
 import numpy as np
@@ -184,9 +185,11 @@ def train_model(
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
+    measured_at = time.monotonic()
     df = _load_training_dataframe(dataset_path)
     X, y, feature_names = _extract_features_labels(df, target_column=target_column)
     groups = _polygon_group_ids(df)
+    logger.info("training_data_preparation_seconds={:.3f} rows={} features={}", time.monotonic() - measured_at, X.shape[0], X.shape[1])
 
     logger.info(f"Algoritmo: {model_type}  ·  Variables predictoras: {X.shape[1]}  ·  Muestras: {X.shape[0]}")
     report_progress(0.08, "Preparando variables y particiones")
@@ -290,6 +293,7 @@ def train_model(
                 f"Evaluando configuración {completed}/{total} · {cv_folds} pliegues",
             )
 
+        measured_at = time.monotonic()
         tuning_result = run_auto_tuning(
             model_type=model_type,
             X_train=X_fit,
@@ -302,6 +306,7 @@ def train_model(
             groups=groups_fit,
             progress_callback=report_search_progress if progress_callback is not None else None,
         )
+        logger.info("training_search_seconds={:.3f}", time.monotonic() - measured_at)
         report_progress(0.72, "Ajustando el modelo final y comparando la referencia")
         model.model = tuning_result.estimator
         model.hyperparams = dict(tuning_result.best_params)
@@ -322,7 +327,9 @@ def train_model(
             "reason": "auto_tune=false",
         }
 
+    measured_at = time.monotonic()
     train_metrics = model.train(X_fit, y_fit, feature_names=feature_names)
+    logger.info("training_final_fit_seconds={:.3f}", time.monotonic() - measured_at)
     model.hyperparams = _json_safe(model.model.get_params(deep=False))
     training_quantiles = np.quantile(X_fit, [0.01, 0.50, 0.99], axis=0)
     model.training_feature_quantiles = {
@@ -379,7 +386,9 @@ def train_model(
 
     report_progress(0.96, "Guardando el modelo y sus métricas")
     Path(model_output).parent.mkdir(parents=True, exist_ok=True)
+    measured_at = time.monotonic()
     model.save(model_output)
+    logger.info("training_model_save_seconds={:.3f}", time.monotonic() - measured_at)
     logger.info(f"Modelo guardado en {model_output}")
 
     hyperparams_used = {

@@ -148,6 +148,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
 .algorithm-chip.available { background: #204336; color: #86e9bf; }
 .algorithm-chip.unavailable { cursor: help; }
 .tool-note { margin: 7px 0 0; color: #9aa6a4; font-size: 10px; line-height: 1.45; }
+.viewport-status { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); max-width: min(520px, 70vw); padding: 5px 10px; border: 1px solid #5b6d67; border-radius: 5px; background: #18242aeb; color: #e3eee8; font-size: 11px; pointer-events: none; z-index: 500; }
+.viewport-status p { margin: 3px 0; }
 .dataset-list { display: grid; gap: 4px; }
 .dataset-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 3px; }
 .dataset-row { display: grid; width: 100%; gap: 4px; padding: 9px; border: 1px solid transparent; background: transparent; text-align: left; font-size: 11px; border-radius: 5px; color: var(--ink); }

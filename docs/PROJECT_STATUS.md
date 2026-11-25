@@ -17,6 +17,11 @@ las asociaciones de entrenamiento. La selección de capas visibles se conserva
 por usuario y proyecto en el almacenamiento de este navegador; no se sincroniza
 entre equipos.
 
+Las capas de predicción grandes se consultan por la extensión visible mediante
+una caché espacial en disco. Al superar sus límites, el mapa solicita acercar;
+el inspector refleja los atributos de la vista y la descarga conserva el
+archivo completo. Las mediciones figuran en `quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+
 El flujo experimental TESSERA v1.1/dClimate 2024 admite datasets de 128
 embeddings o 188 variables combinadas y entrenamiento binario o multiclase.
 En multiclase, `especie_original` es el objetivo y `clase` mantiene la marca

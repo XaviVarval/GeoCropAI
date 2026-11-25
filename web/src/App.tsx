@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, React
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
 import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
-import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameDataset, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
+import { API_BASE, ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameDataset, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
 import GeeOAuthClientSettings from "./GeeOAuthClientSettings";
 import { buildNotificationFeed } from "./notifications";
 
@@ -412,6 +412,24 @@ function FitBounds({ bounds, revision }: { bounds: LatLngBoundsExpression | null
   return null;
 }
 
+function ViewportObserver({ onChange }: { onChange: (bounds: string) => void }) {
+  const map = useMap();
+  useEffect(() => {
+    const update = () => {
+      const bounds = map.getBounds();
+      // Leaflet wraps longitudes when the map crosses the date line. A global
+      // longitude interval keeps the response complete; large views ask to zoom.
+      const wrapped = bounds.getWest() < -180 || bounds.getEast() > 180;
+      const values = [wrapped ? -180 : bounds.getWest(), Math.max(-90, bounds.getSouth()), wrapped ? 180 : bounds.getEast(), Math.min(90, bounds.getNorth())];
+      if (values[0] < values[2] && values[1] < values[3]) onChange(values.map((value) => value.toFixed(6)).join(","));
+    };
+    map.on("moveend", update);
+    update();
+    return () => { map.off("moveend", update); };
+  }, [map, onChange]);
+  return null;
+}
+
 function getLayerExtent(layer: Layer): [number, number, number, number] | null {
   const bounds = layer.metadata.bounds;
   if (!Array.isArray(bounds) || bounds.length !== 4) return null;
@@ -590,7 +608,7 @@ function featurePopupContent(properties: Record<string, unknown>): HTMLElement {
   return container;
 }
 
-const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZIndex, color, data, previewUrl, inspectFeatures, selectionEnabled, onFeatureSelect, featureView }: {
+const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZIndex, color, data, previewUrl, inspectFeatures, selectionEnabled, onFeatureSelect, featureView, dataRevision }: {
   layer: Layer;
   paneName: string;
   paneZIndex: number;
@@ -601,6 +619,7 @@ const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZ
   selectionEnabled: boolean;
   onFeatureSelect: (layer: Layer, feature: unknown) => void;
   featureView?: VectorLayerView;
+  dataRevision?: string;
 }) {
   const analysis = useMemo(() => inspectFeatures
     ? analyzeFeatureProperties(data, layer.metadata.properties)
@@ -621,7 +640,7 @@ const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZ
     };
     return <Pane name={paneName} style={{ zIndex: paneZIndex }}>
       <GeoJSON
-        key={`${layer.id}:${inspectFeatures ? "inspect" : "static"}:${selectionEnabled ? "select" : "no-select"}:${featureView?.revision || 0}`}
+        key={`${layer.id}:${inspectFeatures ? "inspect" : "static"}:${selectionEnabled ? "select" : "no-select"}:${featureView?.revision || 0}:${dataRevision || "full"}`}
         data={renderedData as any}
         interactive={inspectFeatures || selectionEnabled}
         onEachFeature={inspectFeatures || selectionEnabled ? (feature, featureLayer) => {
@@ -1047,6 +1066,7 @@ function VectorAttributeExplorer({ layer, data, appliedView, onApply }: {
 
   return <section className="vector-attribute-explorer" aria-label="Explorar etiquetas de la capa">
     <div className="vector-attribute-heading"><strong>Etiquetas y filtros</strong><span>{appliedFeatureCount.toLocaleString("es-CL")} de {analysis.featureCount.toLocaleString("es-CL")} geometrías visibles</span></div>
+    {isLargePredictionVector(layer) && <p className="vector-attribute-hint">Las etiquetas y cantidades corresponden al área visible del mapa. Al moverlo pueden cambiar.</p>}
     <label className="vector-field-label" htmlFor={`vector-field-${layer.id}`}>Campo de etiqueta en el mapa
       <select id={`vector-field-${layer.id}`} value={selectedField?.name || ""} onChange={(event) => { setDraftField(event.target.value); setDraftValues(null); setValueSearch(""); }}>
         {analysis.fields.map((field) => <option key={field.name} value={field.name}>{field.name}{field.distinctCount > 0 ? ` · ${field.distinctCount > MAX_FILTER_CATEGORIES ? `${MAX_FILTER_CATEGORIES}+` : field.distinctCount} valores` : ""}</option>)}
@@ -1186,6 +1206,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [activeLayerIds, setActiveLayerIds] = useState<number[]>([]);
   const visibilityHydratedProjectRef = useRef<number | null>(null);
   const [geojson, setGeojson] = useState<Record<number, unknown>>({});
+  const [mapViewport, setMapViewport] = useState("");
+  const [viewportGeojson, setViewportGeojson] = useState<Record<number, { bounds: string; data: unknown }>>({});
+  const [viewportMessages, setViewportMessages] = useState<Record<number, string>>({});
   const layerLoadEpoch = useRef(0);
   const pendingVectorLoads = useRef(new Map<number, Promise<void>>());
   const [vectorLayerViews, setVectorLayerViews] = useState<Record<number, VectorLayerView>>({});
@@ -1423,6 +1446,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setSelectedLayerId(null);
     setActiveLayerIds([]);
     setGeojson({});
+    setViewportGeojson({});
+    setViewportMessages({});
     setVectorLayerViews({});
     setRasterPreviews((current) => {
       Object.values(current).forEach((url) => URL.revokeObjectURL(url));
@@ -2428,6 +2453,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }
 
   async function loadVector(layer: Layer) {
+    if (isLargePredictionVector(layer)) return;
     if (geojson[layer.id]) return;
     const pending = pendingVectorLoads.current.get(layer.id);
     if (pending) return pending;
@@ -2672,6 +2698,42 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     });
   }, [layers, layerOrderIds]);
   const activeLayers = useMemo(() => orderedLayers.filter((layer) => activeLayerIds.includes(layer.id)), [orderedLayers, activeLayerIds]);
+  const viewportLayers = useMemo(() => activeLayers.filter(isLargePredictionVector), [activeLayers]);
+  const viewportLayerKey = viewportLayers.map((layer) => `${layer.id}:${layer.checksum_sha256}`).join("|");
+  useEffect(() => {
+    if (!mapViewport || !viewportLayerKey) { setViewportGeojson({}); setViewportMessages({}); return; }
+    const controller = new AbortController();
+    setViewportGeojson({});
+    setViewportMessages(Object.fromEntries(viewportLayers.map((layer) => [layer.id, "Cargando geometrías del área visible…"])));
+    const timer = window.setTimeout(() => {
+      viewportLayers.forEach(async (layer) => {
+        try {
+          let response: Response;
+          for (;;) {
+            response = await fetch(`${API_BASE}/api/v1/layers/${layer.id}/viewport?bbox=${encodeURIComponent(mapViewport)}`, { headers: { Authorization: `Bearer ${auth.token}` }, signal: controller.signal });
+            if (response.status !== 202) break;
+            const info = await response.json();
+            if (controller.signal.aborted) return;
+            setViewportMessages((current) => ({ ...current, [layer.id]: typeof info.message === "string" ? info.message : "Preparando índice espacial…" }));
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 2000));
+            if (controller.signal.aborted) return;
+          }
+          if (!response.ok) {
+            let message = "No se pudo cargar el área visible.";
+            try { const payload = await response.json(); if (typeof payload.detail === "string") message = payload.detail; } catch { /* retain a short fallback */ }
+            throw new Error(message);
+          }
+          const data = await response.json();
+          if (controller.signal.aborted) return;
+          setViewportGeojson((current) => ({ ...current, [layer.id]: { bounds: mapViewport, data } }));
+          setViewportMessages((current) => ({ ...current, [layer.id]: "" }));
+        } catch (err) {
+          if (!controller.signal.aborted) setViewportMessages((current) => ({ ...current, [layer.id]: err instanceof Error ? err.message : "No se pudo cargar el área visible." }));
+        }
+      });
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [mapViewport, viewportLayerKey, auth.token]);
   const latestPrediction = predictions[0] || null;
   const selectedTrainingDataset = datasets.find((dataset) => dataset.id === trainingDatasetId);
   const selectedTrainingDatasetMode = selectedTrainingDataset?.schema.classification_mode || "binary";
@@ -3090,7 +3152,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           <input ref={layerInputRef} className="file-input" type="file" accept=".geojson,.json,.tif,.tiff,.zip" onChange={handleUpload} disabled={uploadBusy} />
           <input ref={rasterInputRef} className="file-input" type="file" accept=".tif,.tiff,image/tiff" aria-label="GeoTIFF individual para predicción" onChange={handleRasterUpload} disabled={uploadBusy} />
           <input ref={mosaicInputRef} className="file-input" type="file" accept=".zip,application/zip,application/x-zip-compressed" aria-label="ZIP de mosaico GeoTIFF" onChange={handleMosaicUpload} disabled={uploadBusy} />
-          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} wheelPxPerZoomLevel={120} zoomSnap={0.25} zoomDelta={1} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
+          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} wheelPxPerZoomLevel={120} zoomSnap={0.25} zoomDelta={1} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><ViewportObserver onChange={setMapViewport} /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
             const layerIndex = orderedLayers.findIndex((item) => item.id === layer.id);
             return <MapLayerRenderer
               key={layerPaneName(layer.id)}
@@ -3098,7 +3160,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               paneName={layerPaneName(layer.id)}
               paneZIndex={450 + orderedLayers.length - layerIndex}
               color={layerColorOverrides[layer.id] || defaultVectorColor(layer)}
-              data={layer.layer_type === "vector" ? geojson[layer.id] : undefined}
+              data={layer.layer_type === "vector" ? isLargePredictionVector(layer) ? viewportGeojson[layer.id]?.data : geojson[layer.id] : undefined}
+              dataRevision={isLargePredictionVector(layer) ? viewportGeojson[layer.id]?.bounds : undefined}
               previewUrl={layer.layer_type === "raster" ? rasterPreviews[layer.id] : undefined}
               inspectFeatures={selectedLayerId === layer.id}
               selectionEnabled={activeMapTool === "select" && aoiDrawMode === "idle" && layer.layer_type === "vector"}
@@ -3113,6 +3176,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             {aoiVertices.map((vertex, index) => <CircleMarker key={`${index}-${vertex[0]}-${vertex[1]}`} center={vertex} radius={5} interactive={false} pathOptions={{ color: "#10252a", fillColor: "#00e2fa", fillOpacity: 1, weight: 2 }} />)}
           </Pane>}{!layers.length && aoiDrawMode === "idle" && <EmptyMap hasProject={Boolean(project)} onUpload={project ? openLayerPicker : () => setShowProjectForm(true)} />}</MapContainer>
           <div className="map-overlays">
+            {viewportLayers.some((layer) => viewportMessages[layer.id]) && <div className="viewport-status" role="status">{viewportLayers.filter((layer) => viewportMessages[layer.id]).map((layer) => <p key={layer.id}><strong>{layer.name}:</strong> {viewportMessages[layer.id]}</p>)}</div>}
             {aoiDrawMode !== "idle" && <section className="map-panel aoi-drawing-panel" aria-label="Dibujo de AOI para GEE" onClick={(event) => event.stopPropagation()}>
               <strong>{aoiDrawMode === "drawing" ? "Dibuja el AOI en el mapa" : "AOI cerrado · revisa la zona"}</strong>
               <p>{aoiDrawMode === "drawing" ? "Añade vértices con clics en el mapa o ingresando coordenadas. Luego cierra el polígono." : "Confirma la zona para guardarla como una capa AOI y seleccionarla para la exportación a Drive desde Detección."}</p>
@@ -3134,7 +3198,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             {aoiDrawMode === "idle" && selectedLayer && <LayerInspector key={selectedLayer.id} layer={selectedLayer} onClose={() => setSelectedLayerId(null)} onRename={openLayerRename} layerColor={layerColorOverrides[selectedLayer.id] || defaultVectorColor(selectedLayer)} onLayerColorChange={(color) => {
               setLayerColorOverrides((current) => ({ ...current, [selectedLayer.id]: color }));
               if (project) saveLayerColor(auth.user.id, project.id, selectedLayer.id, color);
-            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} geojsonData={geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
+            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} geojsonData={isLargePredictionVector(selectedLayer) ? viewportGeojson[selectedLayer.id]?.data : geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
           </div>
           {error && <div className="toast-error" role="alert"><span>{error}</span><button type="button" aria-label="Cerrar aviso" onClick={() => setError("")}><X size={15} /></button></div>}
           {successToast && !error && <div key={successToast.id} className="toast-success" role="status" aria-live="polite" aria-atomic="true"><span aria-hidden="true">✓</span><div><strong>GeoTIFF listo para predecir</strong><span>{successToast.message}</span></div></div>}

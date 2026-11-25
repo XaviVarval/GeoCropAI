@@ -12,6 +12,12 @@ próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
 
 ## Cambios vigentes al 2026-11-25
 
+- Las capas grandes de predicción se consultan por extensión visible mediante
+  caché GeoPackage derivada; el inspector informa que los filtros y recuentos
+  se refieren a esa extensión. Las operaciones científicas conservan el origen.
+  La limpieza TESSERA reduce estructuras duplicadas y los logs registran
+  tiempos de fases de entrenamiento y predicción.
+
 - Los GeoJSON se comprimen en nginx. Las nuevas capas vectoriales de predicción
   de 50.000 geometrías o 25 MiB se activan manualmente desde Capas; la referencia
   de evaluación se descarga al abrir su sección. Véase la revisión de rendimiento.

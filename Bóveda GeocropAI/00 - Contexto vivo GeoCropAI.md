@@ -5,6 +5,12 @@
 
 ## Continuidad vigente — 2026-11-25
 
+- El visor consulta por extensión las predicciones vectoriales grandes usando
+  una caché espacial derivada. Si la vista supera el límite solicita acercar;
+  el inspector muestra etiquetas de esa vista. TESSERA usa menos memoria para
+  duplicados y los logs registran tiempos por operación. El plan y las medidas
+  están en `docs/quality/PERFORMANCE_PLAN_2026-11-25.md` y la revisión asociada.
+
 - Las capas GeoJSON se transfieren comprimidas y las predicciones nuevas con
   polígonos muy numerosos presentan primero el raster; la capa vectorial se
   puede activar en Capas. La revisión de rendimiento conserva la medición y la

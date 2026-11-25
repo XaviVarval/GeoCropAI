@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 import yaml
+from loguru import logger
 from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
 from sklearn.model_selection import ParameterSampler, StratifiedGroupKFold
 
@@ -110,7 +112,9 @@ def train_multiclass_model(
         config = yaml.safe_load(source) or {}
     if not isinstance(config, dict):
         raise ValueError("La configuración de modelos debe ser un objeto YAML.")
+    measured_at = time.monotonic()
     frame = pd.read_csv(dataset_path, dtype={target_column: "string", "polygon_id": "string"})
+    logger.info("training_multiclass_csv_read_seconds={:.3f} rows={}", time.monotonic() - measured_at, len(frame))
     if target_column not in frame or "polygon_id" not in frame:
         raise ValueError("El dataset requiere la columna objetivo y polygon_id.")
     labels = frame[target_column].str.strip()
@@ -171,6 +175,7 @@ def train_multiclass_model(
     progress(0.10, "Partición por polígono validada")
     tuning: dict[str, Any] = {"enabled": False, "metric": "f1_macro"}
     if auto_tune:
+        measured_at = time.monotonic()
         folds = _partitions(y[train], groups_array[train], cv_folds, seed)
         space = {key: values for key, values in _SEARCH_SPACE[model_type].items() if key not in hyperparams}
         candidates = list(ParameterSampler(space, n_iter=search_iterations, random_state=seed)) if space else [{}]
@@ -191,6 +196,7 @@ def train_multiclass_model(
         tuning = {"enabled": True, "metric": "f1_macro", "cv_folds": cv_folds,
                   "candidates_evaluated": len(candidates), "best_cv_score": best_score,
                   "best_params": best_params}
+        logger.info("training_multiclass_search_seconds={:.3f}", time.monotonic() - measured_at)
     model = create_model(model_type, **params)
     model.class_names = class_names
     model.classification_mode = "multiclass"
@@ -198,7 +204,9 @@ def train_multiclass_model(
     model.selected_classes = selected
     model.class_distribution = class_distribution
     model.tuning_metadata = {"search": tuning}
+    measured_at = time.monotonic()
     model.train(X[train], y[train], feature_names=list(features.columns))
+    logger.info("training_multiclass_final_fit_seconds={:.3f}", time.monotonic() - measured_at)
     probabilities = model.predict_class_proba(X[test])
     predictions = np.argmax(probabilities, axis=1)
     precision, recall, f1, sample_support = precision_recall_fscore_support(
@@ -224,6 +232,8 @@ def train_multiclass_model(
         "feature_names": list(features.columns), "model_type": model_type, "target_column": target_column,
     }
     progress(0.95, "Guardando modelo multiclase")
+    measured_at = time.monotonic()
     model.save(model_output)
+    logger.info("training_multiclass_model_save_seconds={:.3f}", time.monotonic() - measured_at)
     progress(1.0, "Entrenamiento multiclase completado")
     return metrics

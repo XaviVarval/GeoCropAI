@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-11-25 — Vista espacial e instrumentación
+
+- El mapa carga por extensión las capas grandes de predicción usando un índice
+  temporal en disco; informa preparación y solicita acercar cuando supera los
+  límites de respuesta. El archivo original sigue siendo descargable.
+- Reducida la memoria usada para identificar duplicados TESSERA conservando
+  el comportamiento binario y multiclase; se añadieron pruebas de equivalencia.
+- Se registran tiempos de lectura, modelo, vectorización, escritura y fases
+  principales de entrenamiento. Se documentaron mediciones y limitaciones.
+
 ## 2026-11-25 — Rendimiento de capas grandes
 
 - Compresión de GeoJSON en el proxy y carga diferida de la referencia de

@@ -1,5 +1,57 @@
 # Revisión de rendimiento — 2026-11-25
 
+## Carga por extensión y mediciones posteriores
+
+- El visor consulta la extensión visible para capas vectoriales grandes de
+  predicción (50.000 geometrías o 25 MiB). Se construye una caché GeoPackage
+  indexada en `data/viewport_cache` del volumen Docker, en segundo plano. La
+  primera preparación informa su progreso. El límite es de 10.000 entidades y
+  16 MiB por respuesta: cuando se supera se solicita acercar el mapa, sin
+  presentar un resultado incompleto como si fuera completo. Los filtros y
+  recuentos del inspector describen el área consultada. La descarga y la
+  evaluación siguen usando el archivo original completo.
+- El índice se invalida al cambiar la identidad, el tamaño o las fechas del
+  archivo. La construcción usa bloqueo entre procesos, una cola limitada y
+  una comprobación de espacio. La caché es derivada: se puede eliminar con la
+  aplicación detenida y se volverá a generar; su cuota prevista es 6 GiB.
+- En la capa real de 334.803 polígonos, la construcción tomó 40,64 s y el
+  proceso de prueba alcanzó 90.144 KiB de RSS máximo; el índice ocupa 269 MiB.
+  Una extensión pequeña devolvió 5.336 entidades en 0,70 s. Se preparó esa
+  caché en el volumen local para la capa ya existente.
+- Chromium headless, 1.200 × 800, sin teselas y con caché local: el GeoJSON
+  completo requirió 780 ms de lectura, 1.070 ms de análisis, 4.015 ms para
+  montar Leaflet y 2.002 ms hasta el siguiente pintado (7,87 s en total). La
+  consulta pequeña ya preparada transfirió 3.017.500 bytes y requirió 25, 18,
+  100 y 51 ms respectivamente (194 ms en el navegador, más consulta de 0,70 s).
+  Son mediciones locales de una vista, no una garantía de tiempo en producción.
+- El índice de coordenadas TESSERA reutiliza la información de duplicados entre
+  pasadas. Con 100.000 filas sintéticas el pico de `tracemalloc` en esa fase
+  bajó de 40,87 a 15,77 MiB y la mediana de 3 ensayos de 4,73 a 3,68 s;
+  el RSS total y el coste de consultar embeddings no están incluidos.
+- Entrenamientos y predicciones nuevos emiten tiempos en logs: lectura,
+  búsqueda, ajuste y guardado para entrenamiento; lectura raster, llamadas al
+  modelo, vectorización y escritura para predicción. Los intervalos de progreso
+  se rotulan como tales, pues pueden incluir varias operaciones y no deben
+  sumarse a los tiempos internos. Para diagnósticos: `docker compose logs api`.
+- Prueba temporal con el CSV TESSERA real del proyecto (48.292 filas, 188
+  variables), LightGBM binario, 30 árboles, 2 hilos, sin búsqueda ni calibración:
+  lectura y preparación 2,79 s, ajuste final con métricas de entrenamiento
+  1,65 s, guardado 0,002 s, total 6,33 s y RSS máximo 481.012 KiB. El archivo
+  temporal del modelo se eliminó al terminar. Esta configuración no es
+  comparable con el entrenamiento histórico de 41 minutos, que exploró
+  configuraciones y pliegues; tampoco se promovió como modelo del proyecto.
+- Con ese modelo temporal y una ventana central real de 256 × 256 del TIFF
+  TESSERA de 188 bandas: 65.536 píxeles válidos, lectura 1,276 s, inferencia
+  0,052 s y extracción de geometrías 0,014 s; el proceso completo, incluido el
+  entrenamiento previo, alcanzó 745.012 KiB de RSS. Es una sola ventana con
+  caché y configuración específicas, no una predicción completa ni una
+  comparación de precisión. En esa muestra dominó la lectura del raster.
+- Se ejecutaron 55 pruebas de índice espacial, autorización de la ruta,
+  TESSERA, entrenamiento, cancelación y resultados raster. Un test en Chromium
+  verificó preparación en curso, consultas al mover/acercar y ausencia de una
+  descarga completa usando una API simulada. En la API desplegada se verificó
+  la capa real por acceso interno autorizado y el rechazo HTTP 401 sin sesión.
+
 ## Actualización: capa multiclase grande
 
 - El proyecto 17 contiene una capa de predicción con 334.803 polígonos y

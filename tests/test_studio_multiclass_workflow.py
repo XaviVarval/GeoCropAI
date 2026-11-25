@@ -54,6 +54,9 @@ def test_grouped_model_predicts_categorical_raster_and_transparent_nodata(tmp_pa
         assert set(np.unique(predicted)) == {0, 1, 2, 65535}
     assert result["classes"] == metrics["class_names"]
     assert result["valid_pixels"] == 5
+    assert result["windows"] == 1
+    assert set(result["performance_seconds"]) == {"read_seconds", "model_seconds", "vector_seconds", "write_seconds"}
+    assert all(value >= 0 for value in result["performance_seconds"].values())
     preview = _write_class_preview(result["classes_path"], result["classes"])
     rgba = np.asarray(Image.open(preview).convert("RGBA"))
     assert rgba[1, 1, 3] == 0
