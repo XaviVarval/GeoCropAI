@@ -1,6 +1,6 @@
 # Estado actual de GeoCropAI
 
-Actualizado: 2026-11-20
+Actualizado: 2026-11-25
 
 ## Producto
 
@@ -11,6 +11,14 @@ el conversor aislado `model-importer` y el bootstrap de datos/modelos.
 La plataforma se enfoca actualmente en detección de cerezo. GEE conserva el
 stack estacional Sentinel-2 de 50 bandas. El usuario puede cargar su propio CSV
 o GeoTIFF para entrenar y predecir.
+
+El flujo experimental TESSERA v1.1/dClimate 2024 admite datasets de 128
+embeddings o 188 variables combinadas y entrenamiento binario o multiclase.
+En multiclase, `especie_original` es el objetivo y `clase` mantiene la marca
+auxiliar CEREZO=1/resto=0. El worker prepara un TIFF compatible con el modelo
+desde un GeoTIFF Sentinel-2 + Sentinel-1 de 60 bandas; después el usuario
+inicia la predicción. Esto no valida por sí solo la calidad científica de una
+especie en una zona independiente.
 
 ## Rutas vigentes
 
@@ -23,6 +31,9 @@ o GeoTIFF para entrenar y predecir.
 - Framework CLI complementario: entrypoints Python de raíz y módulos src/.
 - Framework vendorizado: geocropai_vendor/, ejecutado en subprocesos donde
   corresponde.
+- Worker TESSERA: docker/tessera_worker.py, src/data/tessera_dataset.py y
+  src/data/tessera_stack.py; el piloto reproducible está en
+  experiments/validation/tessera_pilot/.
 
 El detalle está en [PROJECT_MAP.md](PROJECT_MAP.md). Los historiales por sprint
 se preservan en `legacy/documentation/history/`; no sustituyen el mapa actual.
@@ -58,6 +69,10 @@ ubicaciones.
   entidades vectoriales mostrando sus atributos; el orden de capas admite
   arrastrar y soltar además de los controles con flechas. El nombre visible de
   una capa se puede editar desde su inspector sin renombrar el archivo fuente.
+- El visor usa zoom gradual, comparte las descargas simultáneas de una misma
+  capa vectorial y libera GeoJSON/previews al cambiar de proyecto. La revisión
+  de rendimiento documenta que las capas vectoriales grandes aún requieren
+  carga espacial por extensión visible.
 - Drive entrega TIFF(s), no un ZIP. El usuario descarga el resultado y, si son
   teselas, las comprime para cargarlas como mosaico; no existe importación
   automática desde Drive.
@@ -75,7 +90,8 @@ HTTPS real. El cliente OAuth Web no es una cuenta de servicio.
 
 El estado del checkout y sus pendientes de operación están documentados en
 [auditoría de seguridad](security/SECURITY_AUDIT_2026-11.md),
-[auditoría de calidad/rendimiento](quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md)
+[auditoría de calidad/rendimiento](quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md),
+[revisión de rendimiento vigente](quality/PERFORMANCE_REVIEW_2026-11-25.md)
 y [runbook](operations/OPERATIONS_RUNBOOK.md). Compose falla cerrado si no se
 definen `API_KEY` y `POSTGRES_PASSWORD`; el `.env` local ya fue configurado con
 ambas variables sin exponer sus valores y conserva permisos `0600`. El 2026-11-20

@@ -1,6 +1,6 @@
 # Mapa actual del proyecto GeoCropAI
 
-Actualizado: 2026-11-20
+Actualizado: 2026-11-25
 
 Este es el punto de entrada para distinguir qué código ejecuta el producto,
 qué herramientas CLI se conservan y qué material es histórico. Para configurar
@@ -20,6 +20,7 @@ flowchart LR
     API --> GEE[src/data/gee_studio.py + gee_common.py]
     GEE --> Google[Earth Engine y Drive del usuario OAuth]
     API --> ML[src/models · entrenamiento y predicción]
+    API --> Tessera[docker/tessera_worker.py · embeddings]
     API --> Storage[(volúmenes app_data y app_models)]
     Dashboard[src/dashboard · Streamlit auxiliar] --> API
     CLI[Entrypoints CLI] --> Framework[src/ · framework GeoCropAI]
@@ -34,6 +35,7 @@ flowchart LR
 | src/api/main.py y src/api/routes/ | API, autenticación, proyectos, capas, GEE, entrenamiento y predicción. |
 | src/data/gee_oauth.py | OAuth por usuario para Earth Engine y el Drive asociado. |
 | src/data/gee_studio.py y src/data/gee_common.py | CSV y exportación anual del composite Sentinel-2 de 50 bandas; salida automática o solicitud de un COG único a Drive. |
+| src/data/tessera_dataset.py, src/data/tessera_stack.py y docker/tessera_worker.py | Dataset TESSERA binario/multiclase y preparación del GeoTIFF compatible con el modelo. |
 | src/data/raster_mosaic.py | Validación y mosaico de teselas GeoTIFF para predicción. |
 | src/models/ | Modelos usados por trabajos de entrenamiento y predicción del Studio. |
 | src/api/database.py, src/api/models_orm.py y db/ | Postgres, modelos ORM y migraciones. |
@@ -75,7 +77,7 @@ El inventario completo, incluidos archivos ocultos y entrypoints, está en
 | secrets/ y .env | Secretos locales | No compartir ni mover; están excluidos de Git/Docker. |
 | assets/ | Recursos gráficos del producto | Se conservan en su ubicación. |
 | Bóveda GeocropAI/ | Bóveda de conocimiento Obsidian | No es runtime. Conservar el material del usuario; actualizar las notas fuente de forma dirigida mientras existan decenas de miles de notas generadas. |
-| graphify-out/ | Índice generado de código y documentos | No es runtime. `graph.json` se regeneró el 2026-11-19 sin clustering (153076 nodos, 304313 aristas); `GRAPH_REPORT.md` y `graph.html` conservan el snapshot anterior de comunidades. |
+| graphify-out/ | Índice generado de código y documentos | No es runtime. Se actualiza con `graphify update .`; `graph.json`, `GRAPH_REPORT.md` y `graph.html` se regeneraron el 2026-11-25. El grafo y las notas generadas de la bóveda están excluidos de Git; `docs/CONTEXT_GRAPH.md` y la nota de contexto vivo de Obsidian conservan el resumen compartido. |
 | docs/ | Documentación vigente | Historiales, auditorías y manuales anteriores se movieron a `legacy/documentation/`; `docs/README.md` mantiene el índice. |
 | experiments/ | Investigación vigente | Conserva `active/` y `validation/`; `historical/` se archivó en `legacy/experiments/`. |
 | scripts/ | Utilidades operativas/CLI | Se conservan: algunos servicios las invocan como subprocesos. |

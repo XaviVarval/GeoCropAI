@@ -8,8 +8,10 @@ para la imagen, un polígono AOI que dibuja en el mapa y guarda como capa.
 Studio transforma la capa subida a WGS84 y ofrece dos operaciones distintas:
 
 1. **Dataset CSV**: muestrea los polígonos con 50 variables Sentinel-2 y guarda
-   el CSV en el proyecto para entrenar. Mantiene el límite de descarga directa
-   de 32 MB; se puede reducir `puntos por polígono` o subir un CSV propio.
+   el CSV en el proyecto para entrenar. Cada lote de descarga mantiene el
+   límite de 32 MiB de Earth Engine y el CSV agregado local admite 256 MiB por
+   defecto (`GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES`); se puede reducir
+   `puntos por polígono` o ajustar el límite local en `.env`.
 2. **Imagen a mi Drive**: solicita a GEE una exportación batch de un composite
    estacional de 50 bandas a 10 m. El único parámetro de imagen es el año de la
    temporada (junio de ese año a abril del siguiente); los nombres de banda

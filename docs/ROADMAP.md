@@ -1,5 +1,22 @@
 # GeoCropAI - Roadmap
 
+## GeoCrop Studio — prioridades al 2026-11-25
+
+1. Medir el visor con las nueve capas vectoriales visibles del proyecto 17;
+   servir geometrías grandes por extensión visible, conservando descarga
+   completa y atributos. Ver `quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+2. Registrar duración y memoria por etapa de predicción. Evaluar
+   vectorización diferida solo tras comprobar equivalencia espacial.
+3. Reducir la memoria del índice de muestras TESSERA mediante SQLite temporal
+   o clasificación externa con las mismas reglas de deduplicación.
+4. Migrar entrenamiento y predicción a workers durables. La preparación
+   TESSERA ya tiene un worker aislado, pero su cola aún no es durable.
+5. Validar modelos TESSERA multiclase con polígonos y zonas independientes
+   antes de interpretar sus métricas como calidad de detección real.
+
+Los sprints siguientes documentan el framework CLI histórico y conservan sus
+resultados originales.
+
 Ultima actualizacion: 2026-07-14
 
 ## Sprint 3.5

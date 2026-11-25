@@ -15,6 +15,7 @@ empieza por el [mapa del proyecto](PROJECT_MAP.md), los
 | [standards/ISO_ALIGNMENT_MATRIX.md](standards/ISO_ALIGNMENT_MATRIX.md) | Trazabilidad de alineación con ISO, NIST y OWASP; no certificación. |
 | [security/SECURITY_AUDIT_2026-11.md](security/SECURITY_AUDIT_2026-11.md) | Alcance, controles corregidos y riesgos de seguridad pendientes. |
 | [quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md](quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md) | Hallazgos de fiabilidad/rendimiento y plan de medición. |
+| [quality/PERFORMANCE_REVIEW_2026-11-25.md](quality/PERFORMANCE_REVIEW_2026-11-25.md) | Mediciones actuales, mejoras del visor y prioridades de rendimiento. |
 | [operations/OPERATIONS_RUNBOOK.md](operations/OPERATIONS_RUNBOOK.md) | Secrets, Docker Compose, backup, actualización y recuperación. |
 | [ROADMAP.md](ROADMAP.md) | Trabajo siguiente y líneas futuras. |
 | [CHANGELOG.md](CHANGELOG.md) | Cambios por fecha. |
@@ -35,7 +36,9 @@ empieza por el [mapa del proyecto](PROJECT_MAP.md), los
 | [architecture/FLUJOS_INFRAESTRUCTURA_ACTUAL.md](architecture/FLUJOS_INFRAESTRUCTURA_ACTUAL.md) | Flujos web, API, GEE, entrenamiento y predicción actuales. |
 | [architecture/gee-drive-export.md](architecture/gee-drive-export.md) | Composite Cerezo de 50 bandas y salidas de GEE/Drive. |
 | [guides/GEE_GOOGLE_CLOUD_SETUP.md](guides/GEE_GOOGLE_CLOUD_SETUP.md) | Conexión OAuth de usuario con GEE y Google Cloud. |
+| [guides/TESSERA_END_TO_END.md](guides/TESSERA_END_TO_END.md) | Crear dataset TESSERA, entrenar y preparar una imagen para predecir. |
 | [guides/MODEL_QUALITY_AND_IMPORT.md](guides/MODEL_QUALITY_AND_IMPORT.md) | Calidad de modelos y carga portable. |
+| [../experiments/validation/tessera_pilot/README.md](../experiments/validation/tessera_pilot/README.md) | Evaluación espacial TESSERA, integración en Studio, contratos y limitaciones. |
 | [guides/DESIGN_DECISIONS.md](guides/DESIGN_DECISIONS.md) | Decisiones técnicas GIS y de modelos. |
 | [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) | Contratos de integración y límites entre subsistemas. |
 | [INTEGRATION_BRIEF.md](INTEGRATION_BRIEF.md) | Resumen de integración. |

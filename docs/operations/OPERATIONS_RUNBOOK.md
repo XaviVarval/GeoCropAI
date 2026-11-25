@@ -1,6 +1,6 @@
 # Runbook de operación y actualización
 
-**Versión:** 1.0 · **Fecha:** 2026-11-20 · **Entorno descrito:** Docker Compose local.
+**Versión:** 1.1 · **Fecha:** 2026-11-24 · **Entorno descrito:** Docker Compose local.
 
 ## Requisitos previos
 
@@ -50,7 +50,7 @@ redirect OAuth exactos para el hostname HTTPS.
 
 ```bash
 docker compose ps
-docker compose logs --tail=200 api web db dashboard mlflow model-importer
+docker compose logs --tail=200 api web db dashboard mlflow model-importer tessera-worker
 ```
 
 Comprueba la web, `GET /health`, el healthcheck de Postgres y que Studio cargue
@@ -66,7 +66,7 @@ Las exportaciones que ya están en Earth Engine se reconcilian con el servicio.
    cifrado OAuth); protege las copias con cifrado y control de acceso.
 3. Confirma credenciales del volumen existente. Resuelve `API_KEY` y
    `POSTGRES_PASSWORD` antes de ejecutar Compose.
-4. Reconstruye y recrea servicios: `docker compose up -d --build`.
+4. Reconstruye y recrea servicios: `docker compose up -d --build` (incluye `tessera-worker`, aislado en Python 3.12).
 5. Verifica healthchecks, logs y login. Reautoriza Google solo si se cambió o
    perdió la clave OAuth persistente.
 6. Conserva el backup hasta confirmar el uso normal.
@@ -89,8 +89,19 @@ la base, los archivos y las llaves cifradas.
 
 ## Límites de trabajo
 
-Las tareas GEE remotas pertenecen a Earth Engine y pueden reconciliarse. Los
-entrenamientos y predicciones corren dentro del API; reiniciar el contenedor
-interrumpe el cálculo y el startup lo registra como `failed` o `cancelled`.
-La ejecución durable con reintento requiere un worker/cola persistente y queda
-fuera del despliegue Compose actual.
+Las tareas GEE remotas pertenecen a Earth Engine y pueden reconciliarse. La
+preparación TESSERA corre en `tessera-worker`, dentro de la red privada Compose,
+sin puerto publicado. Usa `API_KEY` como token interno, lee `app_models` y
+trabaja sobre `app_data`; no necesita variables `.env` adicionales. Reiniciar
+API o worker interrumpe una preparación y ésta queda `failed` o `cancelled`,
+sin reanudación automática. Los entrenamientos y predicciones también corren
+dentro del proceso API. No uses `docker compose down -v` para actualizar.
+
+Las tareas TESSERA requieren autorización explícita en GeoCrop para cada
+generación de dataset o preparación de raster. Las coordenadas permanecen en el
+worker y se usan para leer bloques del Zarr público; el servicio puede inferir
+qué zona geográfica se consultó mediante las solicitudes HTTP. No se transmiten
+etiquetas, valores Sentinel, CSV ni IDs/nombres de assets. La integración inicial
+está limitada a los contratos binarios TESSERA v1.1/dClimate 2024 y a los perfiles
+de 128 y 188 variables. Los datasets creados conservan `polygon_id` para la
+validación agrupada del entrenamiento.

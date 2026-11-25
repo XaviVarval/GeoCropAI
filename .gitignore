@@ -32,7 +32,8 @@
 
 # Historical or generated material, not part of the active source baseline
 /legacy/
-/Bóveda GeocropAI/
+/Bóveda GeocropAI/*
+!/Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md
 /graphify-out/
 /.archify/
 /logs/

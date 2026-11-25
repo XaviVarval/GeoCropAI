@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-11-25 — TESSERA multiclase y rendimiento del visor
+
+- Los datasets TESSERA pueden conservar cada `especie_original` como clase;
+  `clase` conserva su significado auxiliar binario. El entrenamiento multiclase
+  y la preparación del TIFF aceptan el mismo contrato de 128 o 188 variables.
+- El zoom con rueda del mapa tiene pasos más graduales. El visor evita descargas
+  simultáneas duplicadas de GeoJSON, conserva la memoización de capas al
+  seleccionar entidades y libera capas/previews al cambiar de proyecto.
+- Se registraron mediciones de capas y prioridades de optimización en
+  `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`; no se atribuye una mejora
+  porcentual sin una traza representativa del navegador.
+- Se actualizaron el estado, el mapa del proyecto, el grafo de contexto y la
+  nota de continuidad Obsidian; Graphify se regeneró localmente.
+
+## 2026-11-24 — Integración TESSERA en GeoCrop Studio
+
+- Incluida `libexpat1` en el worker para que las dependencias nativas de
+  TESSERA y raster puedan cargar `libexpat.so.1` durante la generación del CSV.
+- La creación TESSERA valida en GEE que existan etiquetas positivas y negativas
+  antes de consultar embeddings; si el filtrado elimina una clase, el error
+  expone conteos por clase y motivo para orientar la corrección de la fuente.
+- Separados el máximo de cada lote CSV de Earth Engine (32 MiB) y el máximo
+  acumulado local (256 MiB por defecto). El tope acumulado anterior de 32 MiB
+  impedía completar datasets válidos descargados en varios lotes; ahora se
+  configura con `GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES`.
+- Integrada la preparación TESSERA v1.1/dClimate 2024 desde Predicción raster, optativa y con consentimiento por operación para consultar los bloques públicos necesarios. Las coordenadas se procesan localmente; las solicitudes HTTP pueden revelar la zona consultada.
+- Añadido el worker Docker privado Python 3.12, progreso y cancelación; el TIFF preparado se registra como una capa y la predicción sigue siendo una acción separada.
+- Añadida la creación de datasets TESSERA 128 y combinado 188 desde polígonos etiquetados de GEE, con limpieza de puntos duplicados/compartidos y entrenamiento binario por parcela.
+- Los modelos TESSERA entrenados en GeoCrop ahora conservan su contrato de variables y pueden preparar su raster de inferencia sin exportarlos primero a ZIP portable.
+- Conservados los perfiles Sentinel de 50 y 60 bandas como flujos predeterminados; actualizada la documentación del piloto y de la CLI de respaldo.
+
 ## 2026-11-19 — Archivo raíz
 
 - Se consolidó todo el material histórico en una única carpeta física `legacy/`:

@@ -1,6 +1,6 @@
 # GeoCropAI - Contexto para agentes (framework Python/CLI)
 
-Fecha: 2026-11-19
+Fecha: 2026-11-25
 
 > La plataforma web vigente es GeoCrop Studio. Este documento cubre el
 > subsistema Python/CLI y continuidad técnica; para estado y arquitectura de
@@ -38,6 +38,21 @@ El grafo y la nota de Obsidian son índices de continuidad, no una copia del
 código. Deben contener decisiones, estado, riesgos y próximos pasos; los
 detalles de implementación permanecen en el repositorio y en los documentos
 fuente enlazados.
+
+## Cambio vigente del Studio — 2026-11-25
+
+- TESSERA v1.1/dClimate 2024 permite dataset binario o multiclase; el objetivo
+  multiclase es `especie_original` y `clase` sigue siendo CEREZO=1/resto=0.
+- La preparación de predicción TESSERA acepta modelos multiclase y parte de
+  un GeoTIFF Sentinel-2 + Sentinel-1 de 60 bandas. Requiere consentimiento
+  por operación para consultar bloques geográficos públicos.
+- El visor evita descargas GeoJSON duplicadas y libera cachés al cambiar de
+  proyecto. Persisten límites de rendimiento con capas vectoriales grandes;
+  las prioridades y cifras están en `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+- `graphify-out/` y las notas generadas de `Bóveda GeocropAI/` son artefactos
+  locales ignorados por Git. La nota `00 - Contexto vivo GeoCropAI.md`, este
+  archivo, `docs/CONTEXT_GRAPH.md` y las guías son el contexto transportable
+  al remoto.
 
 ## Estado operacional actual
 

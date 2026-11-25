@@ -2,12 +2,13 @@
 
 > Vista: [mapa interactivo de arquitectura](../../.archify/architecture-geocropai-actual-20261112-010944/arquitectura-geocropai.html) · [índice de documentación](README.md).
 
-**Revisión:** 2026-11-20  
+**Revisión:** 2026-11-24
+
 **Alcance:** lectura del grafo Graphify existente, verificación de rutas y procesos en el código, `docker-compose.yml` y estado de contenedores. No describe una arquitectura futura.
 
 ## 1. Infraestructura que está corriendo
 
-Los servicios persistentes son `web`, `api`, `db`, `mlflow`, `dashboard` y `model-importer`; `bootstrap` es de una sola ejecución para inicializar volúmenes. `model-importer` queda ejecutándose sin un healthcheck propio y procesa la cola temporal de conversiones `.pkl`.
+Los servicios persistentes son `web`, `api`, `db`, `mlflow`, `dashboard`, `model-importer` y `tessera-worker`; `bootstrap` es de una sola ejecución para inicializar volúmenes. `model-importer` procesa la cola temporal de conversiones `.pkl`. `tessera-worker` es privado, usa Python 3.12 y atiende la preparación TESSERA optativa.
 
 ```mermaid
 flowchart LR
@@ -18,6 +19,8 @@ flowchart LR
     api -->|SQL / metadata y estado| db[db · PostgreSQL 15 + PostGIS 3.3]
     api -->|tracking interno| mlflow[mlflow :5000]
     api -->|API Earth Engine| gee[Google Earth Engine]
+    api -->|HTTP interno autenticado| tessera[TESSERA worker · Python 3.12]
+    tessera -->|lecturas de bloques Zarr públicos según coordenadas locales| source[TESSERA data.source.coop]
     gee -->|Export.image.toDrive| drive[Drive de la cuenta Google autorizada]
     api -->|checkpoint .pkl temporal| importqueue[(model_import_queue)]
     importqueue --> importer[model-importer · sin red]
@@ -27,6 +30,8 @@ flowchart LR
     db --- pgdata[(volumen pgdata)]
     api --- appdata[(volumen app_data · capas, CSV, TIFF, OAuth key)]
     api --- appmodels[(volumen app_models · modelos)]
+    tessera --- appdata
+    tessera --- appmodels
     api --- importqueue
     importer --- importqueue
     mlflow --- mlflowdata[(volumen mlflow_data · SQLite y artifacts)]
@@ -36,7 +41,7 @@ flowchart LR
 ```
 
 - El navegador entra por `web` en el puerto 3000; FastAPI escucha en 8000 dentro de Docker y se publica en `127.0.0.1:8001` por defecto (configurable mediante `GEOCROPAI_API_PORT`). PostgreSQL se publica sólo en `127.0.0.1:5432`; MLflow sólo en `127.0.0.1:5000`; Streamlit sólo en `127.0.0.1:8501`. La web se enlaza a loopback por defecto y su bind se configura con `GEOCROPAI_WEB_BIND_ADDRESS`. No se debe exponer directamente HTTP: el acceso remoto requiere un proxy frontal con TLS y autenticación. `web`, `api`, `db`, `mlflow` y `dashboard` comparten la red interna `cerezos_net`.
-- No hay un contenedor GEE: la API llama a Earth Engine. `model-importer` es un worker separado dedicado exclusivamente a convertir checkpoints `.pkl`; no participa en predicciones ni entrenamientos. El dashboard Streamlit es otro cliente de la API, separado de la SPA.
+- No hay un contenedor GEE: la API llama a Earth Engine. `model-importer` convierte checkpoints `.pkl`; `tessera-worker` prepara imágenes de embedding en una imagen Python 3.12 aislada y no participa en entrenamiento. Ambos workers no tienen puertos publicados. El dashboard Streamlit es otro cliente de la API, separado de la SPA.
 - PostgreSQL guarda usuarios, proyectos, capas/datasets como metadata, artifacts y jobs. Los archivos viven en volúmenes Docker; no se guardan los TIFF/CSV grandes como blobs de PostgreSQL.
 - MLflow usa actualmente un backend SQLite y artifacts en `mlflow_data`, no PostgreSQL. Es razonable para este despliegue local; para producción conviene definir backups, autenticación y un backend de tracking administrado.
 
@@ -112,6 +117,11 @@ flowchart LR
     csv[CSV propio o CSV GEE] --> data[(app_data · datasets)]
     raster[TIF propio o TIFF descargado de Drive] --> rasterupload[API por streaming]
     rasterupload --> rasterdata[(app_data · layers)]
+    rasterdata --> prep{¿Modelo TESSERA?}
+    prep -->|sí; consentimiento por operación| tesserajob[StudioJob / TESSERA worker]
+    tesserajob -->|lectura local de coordenadas; consulta HTTP de bloques| tessera[Embeddings TESSERA públicos]
+    tessera --> enriched[GeoTIFF TESSERA 128/188 bandas]
+    enriched --> rasterdata
     data --> trainjob[StudioJob / BackgroundTasks]
     trainjob --> train[train_model]
     train --> model[(app_models · checkpoint del entrenamiento)]
@@ -141,13 +151,15 @@ flowchart LR
 
 El GeoTIFF subido se valida y sus bandas se contrastan con los nombres de features del modelo antes de predecir. La predicción lee por ventanas y genera una capa de probabilidad, una máscara binaria y polígonos GeoJSON; las tres quedan registradas para el mapa. La carga TIFF grande usa streaming y hoy tiene un límite configurable de 3 GiB. La cancelación confirma primero el estado del job y se aplica en el siguiente punto seguro; las salidas parciales se limpian. Las predicciones terminales tienen una acción de borrado que elimina sus capas derivadas y registros, conservando el TIFF de entrada.
 
+El flujo TESSERA de Studio puede crear un CSV de entrenamiento desde polígonos etiquetados de GEE o preparar un TIFF de inferencia. El worker usa `.geo` localmente para leer bloques del Zarr público; las solicitudes HTTP pueden revelar qué zona cubren esos bloques, pero no envían las etiquetas, muestras CSV, valores Sentinel ni IDs/nombres de assets. El dataset conserva `polygon_id` y `especie_original`; `clase` mantiene el indicador binario CEREZO/resto. El entrenamiento permite usar `especie_original` como objetivo multiclase. El modelo registra contrato y orden de variables. Para inferir, el worker enriquece el TIFF Sentinel de 60 bandas con 128 embeddings anuales 2024, registra la capa resultante y la selecciona. La inferencia sigue siendo una acción manual. La ruta admite modelos binarios y multiclase con TESSERA v1.1/dClimate 2024, una zona UTM por imagen y salida estimada de hasta 3 GiB. Los CSV GEE se descargan en lotes de hasta 32 MiB por solicitud y el acumulado local tiene un tope predeterminado de 256 MiB, configurable mediante `GEOCROPAI_MAX_GEE_DATASET_DOWNLOAD_BYTES`. Las operaciones muestran avance y permiten cancelación; si API/worker se reinicia, no se reanudan automáticamente.
+
 Studio acepta modelos importados en `.zip` portable o `.pkl` de confianza. El segundo se convierte mediante `model-importer`, que no tiene red ni monta los volúmenes de datos, modelos o secretos; solo el ZIP validado se registra en `app_models`. La ruta legacy `/modelo/cargar` responde HTTP 410 y no deserializa pickles dentro de la API. Las predicciones consultan cancelación en puntos seguros y liberan su transacción inicial antes del cálculo para que el avance y la cancelación no se bloqueen mutuamente. Las predicciones terminadas pueden borrarse junto con sus salidas; las imágenes de entrada se conservan.
 
 ## 6. Hallazgos y prioridades
 
 1. **La división GEE está alineada con lo conversado:** CSV pequeño/usable entra al proyecto automáticamente; el stack grande se exporta a Drive de la persona y el usuario lo sube cuando vaya a predecir.
 2. **Drive es una etapa manual, no una integración de importación.** Si más adelante se desea eliminar la descarga/re-carga manual, se puede añadir un importador que copie el resultado de Drive a `app_data`; eso no elimina el espacio local requerido ni el tiempo de transferencia.
-3. **Los jobs de dataset, entrenamiento y predicción no tienen ejecución durable.** Se programan dentro del proceso API; el nuevo `model-importer` solo procesa conversiones `.pkl` y no los retoma. Si la API se reinicia durante una tarea local, la ejecución no se reanuda automáticamente. Al iniciar, las predicciones interrumpidas se marcan `failed` o `cancelled` y se actualiza su registro asociado; el estado de otros tipos de trabajos puede persistir sin que el cálculo se retome. La exportación a Drive sí cuenta con reconciliación del estado remoto de Earth Engine.
+3. **Los trabajos locales no se reanudan tras reinicio.** Dataset, entrenamiento y predicción corren en el proceso API; la preparación TESSERA corre en un worker separado, pero su cola de ejecución no es durable. En ambos casos, el estado se reconcilia como `failed` o `cancelled`, no se reintenta automáticamente. La exportación a Drive sí cuenta con reconciliación del estado remoto de Earth Engine.
 4. **El estado `COMPLETED` lo confirma Earth Engine, no Drive API.** No equivale a comprobar independientemente que el GeoTIFF esté visible en la carpeta esperada. La UI muestra estado/etapa y consulta jobs cada 10 segundos.
 5. **Respaldo y capacidad:** guardar juntos `pgdata` y `app_data` (incluida la llave OAuth); vigilar espacio en `app_data` para TIFF de hasta 3 GiB más salidas de predicción, ZIP de mosaico de hasta 2 GiB comprimidos y 16 GiB descomprimidos por defecto; revisar también límites/timeouts de cualquier proxy delante de Docker.
 

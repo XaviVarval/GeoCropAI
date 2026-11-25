@@ -1,6 +1,6 @@
 # GeoCropAI — grafo de contexto vivo
 
-> Snapshot: 2026-11-20. Este archivo es el índice corto que se debe leer al
+> Snapshot: 2026-11-25. Este archivo es el índice corto que se debe leer al
 > comenzar un nuevo chat o delegar trabajo a un agente.
 
 ## Cómo usarlo
@@ -9,6 +9,24 @@ Leer este grafo junto a `docs/AI_CONTEXT.md`, `tasks/plan.md` y `tasks/todo.md`.
 No volver a recorrer todo el repositorio salvo que una arista o un riesgo lo
 requiera. Después de cada ciclo importante actualizar estado, decisiones y
 próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
+
+## Cambios vigentes al 2026-11-25
+
+- GeoCrop Studio ofrece TESSERA 128 o Sentinel-2 + Sentinel-1 + TESSERA 188
+  para dataset binario o multiclase. En multiclase conserva cada
+  `especie_original`; `clase` sigue siendo el indicador auxiliar CEREZO=1/resto=0.
+- La API solicita al worker aislado preparar un TIFF compatible con el modelo
+  desde un TIFF Sentinel de 60 bandas. La predicción se inicia por separado.
+- El visor usa zoom gradual, deduplica descargas GeoJSON simultáneas y libera
+  datos/previews al cambiar de proyecto. Una capa vectorial visible mide
+  32,4 MiB y las nueve visibles del proyecto 17 suman 56,1 MiB; la carga
+  por extensión visible es la siguiente mejora. Ver
+  `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+- `graphify-out/` contiene el grafo estructural local actualizado. Este
+  resumen, la nota de contexto vivo de Obsidian y los documentos fuente se
+  versionan; el grafo y las notas generadas de la bóveda están excluidos de
+  Git. Los conteos históricos más abajo son snapshots,
+  no describen el grafo actual.
 
 ## Grafo actual
 
@@ -25,6 +43,8 @@ flowchart LR
     FitBounds[Zoom a extensión de capa]
     BulkDelete[Selección múltiple y eliminación atómica]
     API[API FastAPI / studio]
+    TesseraWorker[Worker TESSERA privado]
+    TesseraSource[(Bloques TESSERA públicos)]
     RGBPreview[Preview RGB configurable]
     DB[(PostgreSQL: metadatos)]
     Files[(Volúmenes locales: TIFF, modelos, salidas)]
@@ -74,6 +94,8 @@ flowchart LR
     API --> DB
     API --> Files
     API --> Jobs
+    API --> TesseraWorker
+    TesseraWorker --> TesseraSource
     API --> ImportQueue
     ImportQueue --> ModelImporter
     ModelImporter --> ImportQueue
