@@ -17,6 +17,9 @@ próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
   `especie_original`; `clase` sigue siendo el indicador auxiliar CEREZO=1/resto=0.
 - La API solicita al worker aislado preparar un TIFF compatible con el modelo
   desde un TIFF Sentinel de 60 bandas. La predicción se inicia por separado.
+- El entrenamiento se supervisa desde la API y ajusta el modelo en un proceso
+  hijo aislado. **Cancelar** termina el proceso, marca el experimento como
+  `cancelled` y elimina el checkpoint parcial; la cola no persiste reinicios.
 - El visor usa zoom gradual, deduplica descargas GeoJSON simultáneas y libera
   datos/previews al cambiar de proyecto. Una capa vectorial visible mide
   32,4 MiB y las nueve visibles del proyecto 17 suman 56,1 MiB; la carga

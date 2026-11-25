@@ -46,6 +46,9 @@ fuente enlazados.
 - La preparación de predicción TESSERA acepta modelos multiclase y parte de
   un GeoTIFF Sentinel-2 + Sentinel-1 de 60 bandas. Requiere consentimiento
   por operación para consultar bloques geográficos públicos.
+- Los entrenamientos activos tienen cancelación desde Studio. El ajuste corre
+  en un proceso hijo; la API supervisa y registra `cancelling`/`cancelled`,
+  sin publicar checkpoints incompletos.
 - El visor evita descargas GeoJSON duplicadas y libera cachés al cambiar de
   proyecto. Persisten límites de rendimiento con capas vectoriales grandes;
   las prioridades y cifras están en `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`.

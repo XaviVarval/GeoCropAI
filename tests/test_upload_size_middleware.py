@@ -103,3 +103,15 @@ def test_interrupted_training_is_marked_failed_with_a_clear_reason() -> None:
     assert job.parameters["stage"] == "Interrumpido por reinicio del API"
     assert experiment.metrics["interruption_reason"] == job.error_message
     assert job.updated_at == experiment.updated_at
+
+
+def test_cancelled_training_stays_cancelled_after_api_restart() -> None:
+    job = SimpleNamespace(status="cancelling", progress=0.5, error_code=None, error_message=None,
+                          parameters={"cancel_requested": True}, updated_at=None)
+    experiment = SimpleNamespace(status="cancelling", metrics={}, updated_at=None)
+
+    main._mark_training_interrupted(job, experiment)
+
+    assert job.status == experiment.status == "cancelled"
+    assert job.error_code is None
+    assert experiment.metrics["interruption_reason"] == "Entrenamiento cancelado por el usuario."

@@ -20,6 +20,11 @@ desde un GeoTIFF Sentinel-2 + Sentinel-1 de 60 bandas; después el usuario
 inicia la predicción. Esto no valida por sí solo la calidad científica de una
 especie en una zona independiente.
 
+El entrenamiento binario y multiclase se ejecuta en un proceso hijo aislado.
+Cada experimento activo se puede cancelar desde la interfaz; la API termina
+el ajuste y limpia el modelo incompleto antes de liberar el servidor para otro
+entrenamiento. La cola aún no es durable tras reiniciar la API.
+
 ## Rutas vigentes
 
 - Interfaz: web/ y web/Dockerfile.

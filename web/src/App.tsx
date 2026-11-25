@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, React
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
 import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
-import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
+import { ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
 import GeeOAuthClientSettings from "./GeeOAuthClientSettings";
 import { buildNotificationFeed } from "./notifications";
 
@@ -1187,6 +1187,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [algorithms, setAlgorithms] = useState<Algorithm[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [trainingJobs, setTrainingJobs] = useState<Record<string, Job>>({});
+  const [trainingCancelBusyId, setTrainingCancelBusyId] = useState<string | null>(null);
   const [predictions, setPredictions] = useState<Prediction[]>([]);
   const [evaluationJobs, setEvaluationJobs] = useState<Job[]>([]);
   const [evaluationBusy, setEvaluationBusy] = useState(false);
@@ -1401,7 +1402,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setTesseraCancelBusy(false);
     setTesseraCoordinateConsent(false);
     setGeeTesseraCoordinateConsent(false);
-    setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText("");
+    setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); setTrainingCancelBusyId(null);
     if (!project) {
       setLayers([]); setLayerOrderIds([]); setDatasets([]); setImportedModels([]); setExperiments([]); setTrainingJobs({}); setActiveExperimentIds([]); setPredictions([]); setEvaluationJobs([]); setEvaluationPredictionId(""); setEvaluationReferenceLayerId(null); setEvaluationDeleteTarget(null); setLayerRenameTarget(null); setPredictionModelSelection(null); setPredictionThreshold("0.5"); setTrainingDatasetId(null); setPredictionLayerId(null);
       setGeeStatus(null); setGeeDriveStatus(null); setGeeAssetInfo(null); setGeeStackAssetInfo(null); setGeeJobId(null); setGeeJob(null); setGeeJobs([]); setGeeCancelBusyId(null);
@@ -1435,7 +1436,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     listDatasets(auth.token, project.id).then((items) => { setDatasets(items); setTrainingDatasetId(items[0]?.id || null); }).catch((err) => setError(err.message));
     listExperiments(auth.token, project.id).then((items) => {
       setExperiments(items);
-      setActiveExperimentIds(items.filter((item) => item.status === "queued" || item.status === "running").map((item) => item.id));
+      setActiveExperimentIds(items.filter((item) => ["queued", "running", "cancelling"].includes(item.status)).map((item) => item.id));
     }).catch((err) => setError(err.message));
     listImportedModels(auth.token, project.id).then(setImportedModels).catch((err) => setError(err.message));
     listPredictions(auth.token, project.id).then((items) => {
@@ -1557,7 +1558,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           let changed = false;
           const next = items.map((item) => {
             const updated = currentById.get(item.id);
-            if (!updated || sameExperimentSnapshot(item, updated)) return item;
+            if (!updated || (item.status === "cancelling" && ["queued", "running"].includes(updated.status)) || sameExperimentSnapshot(item, updated)) return item;
             changed = true;
             return updated;
           });
@@ -1567,13 +1568,14 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           let changed = false;
           const next = { ...items };
           for (const { job } of results) {
+            if (items[job.id]?.status === "cancelling" && ["queued", "running"].includes(job.status)) continue;
             if (sameJobSnapshot(items[job.id], job)) continue;
             next[job.id] = job;
             changed = true;
           }
           return changed ? next : items;
         });
-        const stillActiveIds = results.filter(({ experiment }) => experiment.status === "queued" || experiment.status === "running").map(({ experiment }) => experiment.id);
+        const stillActiveIds = results.filter(({ experiment }) => ["queued", "running", "cancelling"].includes(experiment.status)).map(({ experiment }) => experiment.id);
         setActiveExperimentIds((current) => {
           const next = current.filter((id) => stillActiveIds.includes(id));
           return next.length === current.length && next.every((id, index) => id === current[index]) ? current : next;
@@ -1935,6 +1937,25 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       else if (classificationMode === "multiclass" && classes.length && (!Array.isArray(created.parameters.selected_classes) || classes.length !== created.parameters.selected_classes.length || !classes.every((label) => (created.parameters.selected_classes as unknown[]).includes(label)))) setError("El servidor no confirmó la selección de clases. El trabajo fue creado; revisa su configuración antes de utilizar el modelo.");
     } catch (err) { setError(err instanceof Error ? err.message : "No se pudo iniciar el entrenamiento"); }
     finally { setTrainingBusy(false); }
+  }
+
+  async function handleCancelTraining(experiment: Experiment) {
+    if (!project || !["queued", "running"].includes(experiment.status) || trainingCancelBusyId) return;
+    setTrainingCancelBusyId(experiment.id);
+    setError("");
+    try {
+      const updated = await cancelTraining(auth.token, project.id, experiment.id);
+      setExperiments((items) => items.map((item) => item.id === updated.id ? updated : item));
+      setTrainingJobs((items) => {
+        const previous = items[updated.job_id];
+        return previous ? { ...items, [updated.job_id]: { ...previous, status: updated.status, parameters: { ...previous.parameters, stage: updated.status === "cancelled" ? "Entrenamiento cancelado" : "Cancelando entrenamiento" } } } : items;
+      });
+      if (updated.status === "cancelling") setActiveExperimentIds((items) => [...new Set([...items, updated.id])]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo cancelar el entrenamiento");
+    } finally {
+      setTrainingCancelBusyId(null);
+    }
   }
 
   async function handleGeeCredentials(event: ChangeEvent<HTMLInputElement>) {
@@ -2625,7 +2646,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const hasActiveGeeOperation = activeGeeOperation !== null;
   const hasPredictionRaster = layers.some((layer) => layer.layer_type === "raster" && !isDerivedPredictionRaster(layer));
   const hasReadyPredictionModel = experiments.some((experiment) => experiment.status === "succeeded") || importedModels.length > 0;
-  const hasActiveTraining = experiments.some((experiment) => experiment.status === "queued" || experiment.status === "running");
+  const hasActiveTraining = experiments.some((experiment) => ["queued", "running", "cancelling"].includes(experiment.status));
   const canRunPrediction = hasPredictionRaster && hasReadyPredictionModel;
   const evaluationReferenceLayers = layers.filter((layer) => layer.layer_type === "vector" && !layer.metadata.prediction_id && !isGeeAoiLayer(layer));
   const selectedEvaluationReference = evaluationReferenceLayers.find((layer) => layer.id === evaluationReferenceLayerId) || null;
@@ -2792,7 +2813,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               })}
             </div>}
             {experiments.length > 0 && <div className="experiment-list"><div className="training-label">Modelos y experimentos</div>{experiments.map((experiment) => {
-              const isRunning = experiment.status === "queued" || experiment.status === "running";
+              const isRunning = ["queued", "running", "cancelling"].includes(experiment.status);
               const isMulticlassExperiment = experiment.parameters.classification_mode === "multiclass" || recordValue(experiment.metrics.report).classification_mode === "multiclass";
               const isUsedByPrediction = Boolean(experiment.model_artifact_id && predictions.some((prediction) => prediction.model_artifact_id === experiment.model_artifact_id));
               const interruptionReason = experiment.metrics.interruption_reason;
@@ -2807,9 +2828,10 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                     {isRunning ? <>
                       <div className="training-progress-label"><span>{stage}</span><strong>{progress}%</strong></div>
                       <div className="training-progress-track" role="progressbar" aria-label={`Avance de entrenamiento ${experiment.algorithm_id}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span style={{ width: `${progress}%` }} /></div>
-                      <small>{job?.updated_at ? `Actividad detectada ${timeSinceUpdate(job.updated_at)}` : experiment.status === "queued" ? "En cola del servidor" : "Esperando la primera actualización"}</small>
+                      <small>{experiment.status === "cancelling" ? "Deteniendo el proceso de entrenamiento…" : job?.updated_at ? `Actividad detectada ${timeSinceUpdate(job.updated_at)}` : experiment.status === "queued" ? "En cola del servidor" : "Esperando la primera actualización"}</small>
                     </> : <small>{experiment.status === "succeeded" ? isMulticlassExperiment ? "Modelo multiclase · consulta el reporte disponible" : `F1 ${((experiment.metrics.f1_score || 0) * 100).toFixed(1)}% · Acc ${((experiment.metrics.accuracy || 0) * 100).toFixed(1)}%` : typeof interruptionReason === "string" ? interruptionReason : isUsedByPrediction ? "Modelo protegido por predicción guardada" : String(experiment.metrics.error || experiment.status)}</small>}
                   </div>
+                  {["queued", "running"].includes(experiment.status) && <button type="button" className="secondary-button compact training-cancel-button" aria-label={`Cancelar entrenamiento ${experiment.algorithm_id}`} disabled={trainingCancelBusyId === experiment.id} onClick={() => handleCancelTraining(experiment)}>{trainingCancelBusyId === experiment.id ? "Cancelando…" : "Cancelar"}</button>}
                   <button type="button" className="resource-delete-button" aria-label={`Eliminar experimento/modelo ${experiment.algorithm_id}`} title={isRunning ? "No se puede eliminar mientras entrena" : isUsedByPrediction ? "El modelo está asociado a una predicción guardada" : "Eliminar experimento/modelo"} disabled={isRunning || isUsedByPrediction || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "experiment", experiment })}><Trash2 size={14} /></button>
                 </div>
                 {experiment.status === "succeeded" && <details className="model-report-details"><summary>Reporte y gráficas del modelo</summary>{isMulticlassExperiment ? <MulticlassReport metrics={experiment.metrics} /> : <ModelReport metrics={experiment.metrics} />}</details>}

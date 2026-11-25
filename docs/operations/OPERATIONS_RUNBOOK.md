@@ -94,14 +94,17 @@ preparación TESSERA corre en `tessera-worker`, dentro de la red privada Compose
 sin puerto publicado. Usa `API_KEY` como token interno, lee `app_models` y
 trabaja sobre `app_data`; no necesita variables `.env` adicionales. Reiniciar
 API o worker interrumpe una preparación y ésta queda `failed` o `cancelled`,
-sin reanudación automática. Los entrenamientos y predicciones también corren
-dentro del proceso API. No uses `docker compose down -v` para actualizar.
+sin reanudación automática. La API coordina entrenamientos y predicciones; cada
+ajuste de modelo corre en un proceso hijo aislado. El botón **Cancelar** del
+experimento pasa por `cancelling` y termina ese proceso antes de dejar el job
+en `cancelled`. Si se reinicia la API, no se reanuda el entrenamiento. No uses
+`docker compose down -v` para actualizar.
 
 Las tareas TESSERA requieren autorización explícita en GeoCrop para cada
 generación de dataset o preparación de raster. Las coordenadas permanecen en el
 worker y se usan para leer bloques del Zarr público; el servicio puede inferir
 qué zona geográfica se consultó mediante las solicitudes HTTP. No se transmiten
 etiquetas, valores Sentinel, CSV ni IDs/nombres de assets. La integración inicial
-está limitada a los contratos binarios TESSERA v1.1/dClimate 2024 y a los perfiles
-de 128 y 188 variables. Los datasets creados conservan `polygon_id` para la
-validación agrupada del entrenamiento.
+admite modelos binarios y multiclase con contratos TESSERA v1.1/dClimate 2024
+y perfiles de 128 o 188 variables. Los datasets creados conservan `polygon_id`
+para la validación agrupada del entrenamiento.

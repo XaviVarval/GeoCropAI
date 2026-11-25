@@ -262,6 +262,9 @@ export function deleteImportedModel(token: string, projectId: number, artifactId
 export function createTraining(token: string, projectId: number, payload: { dataset_id: number; algorithm_id: string; classification_mode?: ClassificationMode; target_column?: string; selected_classes?: string[]; test_size: number; auto_tune?: boolean; cv_folds?: number; search_iterations?: number; optimize_threshold?: boolean; tuning_metric?: string; hyperparams: Record<string, unknown> }) {
   return request<Experiment>(`/api/v1/projects/${projectId}/training`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
+export function cancelTraining(token: string, projectId: number, experimentId: string) {
+  return request<Experiment>(`/api/v1/projects/${projectId}/experiments/${experimentId}/cancel`, { method: "POST" }, token);
+}
 export function getExperiment(token: string, experimentId: string) {
   return request<Experiment>(`/api/v1/experiments/${experimentId}`, {}, token);
 }

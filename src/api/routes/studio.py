@@ -12,8 +12,10 @@ import hashlib
 import io
 import json
 import logging
+import multiprocessing
 import os
 import re
+import signal
 import shutil
 import threading
 import time
@@ -23,6 +25,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from queue import Empty
 from urllib.parse import unquote
 
 import numpy as np
@@ -1320,6 +1323,38 @@ async def upload_dataset(
         await file.close()
 
 
+class _TrainingCancelled(Exception):
+    """The owner requested cancellation before a model was published."""
+
+
+def _stop_training_process(process: multiprocessing.Process) -> None:
+    if not process.is_alive():
+        process.join(timeout=1)
+        return
+    try:
+        if process.pid and os.getpgid(process.pid) == process.pid:
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except ProcessLookupError:
+        pass
+    process.join(timeout=5)
+    if process.is_alive():
+        try:
+            if process.pid and os.getpgid(process.pid) == process.pid:
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        process.join(timeout=2)
+
+
+def _training_status(job_id: str) -> str | None:
+    with SessionLocal() as status_db:
+        return status_db.query(StudioJob.status).filter(StudioJob.id == job_id).scalar()
+
+
 def _run_training_job(
     *,
     project_id: int,
@@ -1339,20 +1374,22 @@ def _run_training_job(
     feature_contract: str | None = None,
     selected_classes: list[str] | None = None,
 ) -> None:
-    """Ejecuta un entrenamiento fuera del request y persiste su resultado.
-
-    Es un worker local deliberadamente pequeño para el primer vertical. El
-    contrato ya queda desacoplado mediante `StudioJob`; sustituirlo por Celery
-    o RQ después no cambia la API ni el estado visible del experimento.
-    """
+    """Supervise an isolated fit so cancellation can stop a long native fit."""
     db = SessionLocal()
     heartbeat_stop = threading.Event()
     heartbeat_thread: threading.Thread | None = None
+    worker: multiprocessing.Process | None = None
+    events = None
+    completed = False
     model_path = MODEL_ROOT / "projects" / str(project_id) / "experiments" / experiment_id / "model.pkl"
     try:
-        job = db.query(StudioJob).filter(StudioJob.id == job_id).first()
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
         experiment = db.query(StudioExperiment).filter(StudioExperiment.id == experiment_id).first()
         if job is None or experiment is None:
+            return
+        if job.status == "cancelled" or (job.parameters or {}).get("cancel_requested"):
+            raise _TrainingCancelled()
+        if job.status != "queued":
             return
         job.status = "running"
         job.progress = 0.03
@@ -1367,14 +1404,7 @@ def _run_training_job(
         )
         heartbeat_thread.start()
 
-        def report_training_progress(progress: float, stage: str) -> None:
-            _persist_training_progress(job_id, progress, stage)
-
-        from src.models.train import train_model
-
-        # Keep the public tuning controls separate from algorithm-specific
-        # overrides.  This also makes older clients safe if they sent these
-        # keys nested inside ``hyperparams``.
+        # Keep public tuning controls separate from algorithm overrides.
         model_overrides = dict(hyperparams or {})
         for control_key in (
             "auto_tune",
@@ -1388,27 +1418,54 @@ def _run_training_job(
         ):
             model_overrides.pop(control_key, None)
 
-        training_function = train_model
-        if classification_mode == "multiclass":
-            from src.models.multiclass import train_multiclass_model
-            training_function = train_multiclass_model
-        metrics = training_function(
-            model_type=algorithm_id,
-            config_path="/app/config/model_config.yaml",
-            dataset_path=dataset_path,
-            model_output=str(model_path),
-            target_column=target_column,
-            test_size=test_size,
-            auto_tune=auto_tune,
-            cv_folds=cv_folds,
-            search_iterations=search_iterations,
-            optimize_threshold=optimize_threshold,
-            tuning_metric=tuning_metric,
-            progress_callback=report_training_progress,
-            feature_contract=feature_contract,
-            **({"selected_classes": selected_classes} if classification_mode == "multiclass" else {}),
-            **model_overrides,
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        context = multiprocessing.get_context("spawn")
+        events = context.Queue()
+        from src.models.training_worker import run_training_process
+        worker = context.Process(
+            target=run_training_process,
+            args=(events, {
+                "algorithm_id": algorithm_id,
+                "config_path": "/app/config/model_config.yaml",
+                "dataset_path": dataset_path,
+                "model_output": str(model_path),
+                "target_column": target_column,
+                "test_size": test_size,
+                "auto_tune": auto_tune,
+                "cv_folds": cv_folds,
+                "search_iterations": search_iterations,
+                "optimize_threshold": optimize_threshold,
+                "tuning_metric": tuning_metric,
+                "feature_contract": feature_contract,
+                "classification_mode": classification_mode,
+                "selected_classes": selected_classes,
+                "hyperparams": model_overrides,
+            }),
+            name=f"training-{job_id[:8]}",
         )
+        worker.start()
+        metrics = None
+        worker_error = None
+        while True:
+            if _training_status(job_id) in {None, "cancelling", "cancelled"}:
+                raise _TrainingCancelled()
+            try:
+                message = events.get(timeout=1)
+            except Empty:
+                if not worker.is_alive():
+                    break
+                continue
+            if message[0] == "progress":
+                _persist_training_progress(job_id, message[1], message[2])
+            elif message[0] == "result":
+                metrics = message[1]
+            elif message[0] == "error":
+                worker_error = message[1]
+            if not worker.is_alive() and (metrics is not None or worker_error is not None):
+                break
+        worker.join(timeout=2)
+        if worker_error or metrics is None or worker.exitcode != 0:
+            raise RuntimeError(worker_error or f"El proceso de entrenamiento terminó sin resultado (código {worker.exitcode}).")
         from src.models.registry import load_model
 
         persisted_model = load_model(model_path)
@@ -1420,6 +1477,11 @@ def _run_training_job(
                 digest.update(chunk)
                 size += len(chunk)
 
+        db.expire_all()
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).populate_existing().with_for_update().first()
+        experiment = db.query(StudioExperiment).filter(StudioExperiment.id == experiment_id).first()
+        if job is None or experiment is None or job.status in {"cancelling", "cancelled"}:
+            raise _TrainingCancelled()
         artifact_id = uuid.uuid4().hex
         db.add(StudioArtifact(
             id=artifact_id,
@@ -1447,21 +1509,49 @@ def _run_training_job(
         experiment.metrics = metrics
         experiment.model_artifact_id = artifact_id
         db.commit()
+        completed = True
+    except _TrainingCancelled:
+        db.rollback()
+        if worker is not None:
+            _stop_training_process(worker)
+        job = db.query(StudioJob).filter(StudioJob.id == job_id).with_for_update().first()
+        experiment = db.query(StudioExperiment).filter(StudioExperiment.id == experiment_id).first()
+        if job is not None and job.status not in {"succeeded", "failed"}:
+            job.status = "cancelled"
+            job.parameters = {**(job.parameters or {}), "cancel_requested": True, "stage": "Entrenamiento cancelado"}
+            job.error_code = None
+            job.error_message = None
+        if experiment is not None and experiment.status not in {"succeeded", "failed"}:
+            experiment.status = "cancelled"
+            experiment.metrics = {"interruption_reason": "Entrenamiento cancelado por el usuario."}
+        db.commit()
     except Exception as exc:  # el estado visible debe cerrarse también en error
         db.rollback()
+        if worker is not None:
+            _stop_training_process(worker)
         job = db.query(StudioJob).filter(StudioJob.id == job_id).first()
         experiment = db.query(StudioExperiment).filter(StudioExperiment.id == experiment_id).first()
-        if job is not None:
+        cancelled = job is not None and (job.status in {"cancelling", "cancelled"} or (job.parameters or {}).get("cancel_requested"))
+        if job is not None and cancelled:
+            job.status = "cancelled"
+            job.parameters = {**(job.parameters or {}), "stage": "Entrenamiento cancelado"}
+        elif job is not None:
             job.status = "failed"
             job.error_code = "TRAINING_FAILED"
             job.error_message = str(exc)[:1000]
             job.parameters = {**(job.parameters or {}), "stage": "Entrenamiento fallido"}
         if experiment is not None:
-            experiment.status = "failed"
-            experiment.metrics = {"error": str(exc)[:1000]}
+            experiment.status = "cancelled" if cancelled else "failed"
+            experiment.metrics = {"interruption_reason": "Entrenamiento cancelado por el usuario."} if cancelled else {"error": str(exc)[:1000]}
         db.commit()
-        model_path.unlink(missing_ok=True)
     finally:
+        if worker is not None:
+            _stop_training_process(worker)
+        if events is not None:
+            events.cancel_join_thread()
+            events.close()
+        if not completed:
+            model_path.unlink(missing_ok=True)
         heartbeat_stop.set()
         if heartbeat_thread is not None:
             heartbeat_thread.join(timeout=2)
@@ -1763,7 +1853,7 @@ def delete_experiment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Experimento/modelo no encontrado en el proyecto")
 
     job = db.query(StudioJob).filter(StudioJob.id == experiment.job_id).with_for_update().first()
-    if experiment.status in {"queued", "running"} or (job is not None and job.status in {"queued", "running"}):
+    if experiment.status in {"queued", "running", "cancelling"} or (job is not None and job.status in {"queued", "running", "cancelling"}):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No se puede eliminar un entrenamiento que está en curso.")
 
     artifact = None
@@ -1905,15 +1995,14 @@ def create_training(
         status="queued",
         parameters=parameters,
     )
-    # The current API runs model training in-process and shares its CPU among
-    # all projects. Serialize the check and insert so two tabs cannot launch
-    # independent full CV searches at once and leave both appearing stalled.
+    # The fit runs in an isolated child process but still shares this host's
+    # CPU with all projects. Admit only one active search at a time.
     with _training_launch_lock:
         active_training = (
             db.query(StudioJob)
             .filter(
                 StudioJob.job_type == "model_training",
-                StudioJob.status.in_(("queued", "running")),
+                StudioJob.status.in_(("queued", "running", "cancelling")),
             )
             .first()
         )
@@ -1946,6 +2035,43 @@ def create_training(
         selected_classes=request.selected_classes,
         feature_contract=(dataset.schema or {}).get("feature_contract"),
     )
+    return _experiment_view(experiment)
+
+
+@router.post("/projects/{project_id}/experiments/{experiment_id}/cancel", response_model=ExperimentView)
+def cancel_training(
+    project_id: int,
+    experiment_id: str,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _project_for_user(db, project_id, user)
+    experiment = db.query(StudioExperiment).filter(
+        StudioExperiment.id == experiment_id,
+        StudioExperiment.project_id == project_id,
+    ).first()
+    if experiment is None:
+        raise HTTPException(status_code=404, detail="Entrenamiento no encontrado en el proyecto")
+    job = db.query(StudioJob).filter(
+        StudioJob.id == experiment.job_id,
+        StudioJob.project_id == project_id,
+        StudioJob.owner_id == user.id,
+        StudioJob.job_type == "model_training",
+    ).with_for_update().first()
+    if job is None:
+        raise HTTPException(status_code=404, detail="Trabajo de entrenamiento no encontrado")
+    db.refresh(experiment)
+    if job.status == "queued":
+        job.status = "cancelled"
+        experiment.status = "cancelled"
+        experiment.metrics = {"interruption_reason": "Entrenamiento cancelado por el usuario."}
+        job.parameters = {**(job.parameters or {}), "cancel_requested": True, "stage": "Entrenamiento cancelado antes de iniciar"}
+    elif job.status == "running":
+        job.status = "cancelling"
+        experiment.status = "cancelling"
+        job.parameters = {**(job.parameters or {}), "cancel_requested": True, "stage": "Cancelando entrenamiento"}
+    db.commit()
+    db.refresh(experiment)
     return _experiment_view(experiment)
 
 

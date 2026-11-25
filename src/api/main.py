@@ -133,19 +133,20 @@ TRAINING_INTERRUPTION_REASON = (
 def _mark_training_interrupted(job: StudioJob, experiment: StudioExperiment | None) -> None:
     """Cierra el estado durable de un entrenamiento que no sobrevivió al API."""
     now = datetime.now(timezone.utc)
-    job.status = "failed"
-    job.error_code = "TRAINING_INTERRUPTED"
-    job.error_message = TRAINING_INTERRUPTION_REASON
+    cancelled = job.status == "cancelling" or bool((job.parameters or {}).get("cancel_requested"))
+    job.status = "cancelled" if cancelled else "failed"
+    job.error_code = None if cancelled else "TRAINING_INTERRUPTED"
+    job.error_message = None if cancelled else TRAINING_INTERRUPTION_REASON
     job.parameters = {
         **(job.parameters or {}),
-        "stage": "Interrumpido por reinicio del API",
+        "stage": "Entrenamiento cancelado" if cancelled else "Interrumpido por reinicio del API",
     }
     job.updated_at = now
-    if experiment is not None and experiment.status in {"queued", "running"}:
-        experiment.status = "failed"
+    if experiment is not None and experiment.status in {"queued", "running", "cancelling"}:
+        experiment.status = "cancelled" if cancelled else "failed"
         experiment.metrics = {
             **(experiment.metrics or {}),
-            "interruption_reason": TRAINING_INTERRUPTION_REASON,
+            "interruption_reason": "Entrenamiento cancelado por el usuario." if cancelled else TRAINING_INTERRUPTION_REASON,
         }
         experiment.updated_at = now
 
@@ -268,7 +269,7 @@ def ensure_bootstrap_admin():
             db.query(StudioJob)
             .filter(
                 StudioJob.job_type == "model_training",
-                StudioJob.status.in_(("queued", "running")),
+                StudioJob.status.in_(("queued", "running", "cancelling")),
             )
             .all()
         )

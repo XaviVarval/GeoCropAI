@@ -2,6 +2,10 @@
 
 ## 2026-11-25 — TESSERA multiclase y rendimiento del visor
 
+- El entrenamiento ahora ofrece **Cancelar** en cada experimento activo. La API
+  ejecuta el ajuste en un proceso aislado y detiene ese proceso al cancelar,
+  incluso durante un `fit` prolongado; el estado pasa por `cancelling` hasta
+  `cancelled`, sin publicar un modelo parcial.
 - Los datasets TESSERA pueden conservar cada `especie_original` como clase;
   `clase` conserva su significado auxiliar binario. El entrenamiento multiclase
   y la preparación del TIFF aceptan el mismo contrato de 128 o 188 variables.

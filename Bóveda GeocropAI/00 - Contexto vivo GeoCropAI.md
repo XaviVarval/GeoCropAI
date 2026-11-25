@@ -14,6 +14,9 @@
   estabilizó el render de capas, se evitan descargas duplicadas y se libera
   la caché entre proyectos. La prioridad pendiente es cargar geometrías por
   extensión visible; no existe una medición de aceleración con navegador.
+- Los entrenamientos activos muestran **Cancelar**. El ajuste del modelo se
+  ejecuta en un proceso hijo que la API puede detener; un trabajo cancelado
+  termina como `cancelled` y no deja un checkpoint publicable.
 - El grafo estructural local está en `graphify-out/`; el índice compartido
   para otros equipos o computadores es `docs/CONTEXT_GRAPH.md`. Esta nota
   se versiona; el grafo y las notas generadas de la bóveda permanecen fuera

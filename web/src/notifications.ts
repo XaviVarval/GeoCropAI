@@ -15,6 +15,8 @@ function statusLabel(status: string, message = "", interrupted = false): string 
   if (status === "failed" && /cancel(?:led|ed)/i.test(message)) return "Cancelada";
   if (status === "queued") return "En cola";
   if (status === "running") return "En proceso";
+  if (status === "cancelling") return "Cancelando";
+  if (status === "cancelled") return "Cancelada";
   if (status === "succeeded") return "Completada";
   if (status === "failed") return "Error";
   return status;
@@ -50,6 +52,7 @@ function trainingDescription(experiment: Experiment, job?: Job): string {
     const f1 = Number(experiment.metrics.f1_score || 0) * 100;
     return `Modelo listo · F1 ${f1.toFixed(1)}%.`;
   }
+  if (experiment.status === "cancelled") return typeof interruption === "string" ? interruption : "Entrenamiento cancelado.";
   if (experiment.status === "queued") return "Esperando para comenzar.";
   const progress = job ? `${Math.round(job.progress * 100)}% · ` : "";
   const stage = typeof job?.parameters.stage === "string" ? job.parameters.stage : "Procesando el entrenamiento";
@@ -70,7 +73,7 @@ export function buildNotificationFeed(
       description: geeDescription(job),
       updatedAt: job.updated_at,
       projectName,
-      active: job.status === "queued" || job.status === "running",
+      active: ["queued", "running", "cancelling"].includes(job.status),
     })),
     ...experiments.map((experiment) => {
       const job = trainingJobs[experiment.job_id];
@@ -81,7 +84,7 @@ export function buildNotificationFeed(
         description: trainingDescription(experiment, job),
         updatedAt: job?.updated_at || experiment.updated_at,
         projectName,
-        active: experiment.status === "queued" || experiment.status === "running",
+        active: ["queued", "running", "cancelling"].includes(experiment.status),
       };
     }),
   ];

@@ -244,7 +244,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
 .mosaic-coverage span { color: #bfd7ca; }
 .experiment-list { display: grid; gap: 8px; padding-top: 13px; }
 .experiment-entry { display: grid; gap: 5px; padding: 7px; border: 1px solid #343f45; border-radius: 5px; background: #20282e; }
-.experiment-row { display: grid; grid-template-columns: 19px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11px; }
+.experiment-row { display: grid; grid-template-columns: 19px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; font-size: 11px; }
+.training-cancel-button { padding: 5px 7px; font-size: 10px; }
 .experiment-row > div { display: grid; gap: 2px; min-width: 0; }
 .experiment-row.is-running { align-items: start; }
 .experiment-row .experiment-main { gap: 5px; padding: 2px 0; }
