@@ -1,5 +1,25 @@
 # Revisión de rendimiento — 2026-11-25
 
+## Actualización: capa multiclase grande
+
+- El proyecto 17 contiene una capa de predicción con 334.803 polígonos y
+  165.332.652 bytes. Comprimir una lectura local con gzip nivel 1 produjo
+  18.190.461 bytes en 0,91 s; esta medición no incluye red, descompresión ni
+  dibujo Leaflet. Nginx habilita gzip para `application/geo+json`.
+- Al completar una nueva predicción, las capas vectoriales de predicción de
+  al menos 50.000 geometrías o 25 MiB quedan disponibles en el panel Capas
+  sin activarse automáticamente. Se muestra el raster del resultado y se avisa
+  de la capa grande; el usuario puede activarla expresamente. Las preferencias
+  de visibilidad existentes se respetan.
+- La capa vectorial de referencia para evaluación solo se solicita al abrir
+  esa sección. El CSV, los rasteres y las geometrías originales no cambian.
+- Se probó un índice espacial GeoPackage de la capa grande: su construcción
+  tomó 10,31 s y una consulta local pequeña devolvió 3,31 MiB en 0,37 s.
+  Una consulta de toda la extensión devolvió 180,69 MiB en 15,38 s. Se requiere
+  integrar límites, generación concurrente y filtros de atributos antes de
+  ofrecer consultas espaciales en producción; este experimento no modifica
+  los archivos del proyecto.
+
 ## Evidencia del entorno actual
 
 - Proyecto 17: 9 capas vectoriales visibles, 56,1 MiB de GeoJSON en disco; la mayor ocupa 32,4 MiB. La interfaz solicita todas las capas visibles al abrir el proyecto.

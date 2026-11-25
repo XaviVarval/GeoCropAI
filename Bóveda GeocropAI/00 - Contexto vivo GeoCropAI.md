@@ -5,6 +5,11 @@
 
 ## Continuidad vigente — 2026-11-25
 
+- Las capas GeoJSON se transfieren comprimidas y las predicciones nuevas con
+  polígonos muy numerosos presentan primero el raster; la capa vectorial se
+  puede activar en Capas. La revisión de rendimiento conserva la medición y la
+  prueba exploratoria de índice espacial.
+
 - Los datasets se pueden renombrar desde entrenamiento sin modificar CSV ni
   modelos. El visor conserva las capas activas en este navegador por usuario y
   proyecto y las restaura tras recargar. Las preferencias no viajan entre PCs.

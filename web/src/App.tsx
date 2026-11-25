@@ -432,6 +432,11 @@ function isPredictionVector(layer: Layer) {
   return layer.layer_type === "vector" && (Boolean(layer.metadata.prediction_id) || String(layer.metadata.kind || "") === "polygons");
 }
 
+function isLargePredictionVector(layer: Layer) {
+  const count = Number(layer.metadata.feature_count ?? layer.metadata.polygon_count ?? 0);
+  return isPredictionVector(layer) && (count >= 50000 || layer.size_bytes >= 25 * 1024 * 1024);
+}
+
 function defaultVectorColor(layer: Layer) {
   return isPredictionVector(layer) ? "#ffb000" : "#35d09a";
 }
@@ -1213,6 +1218,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [predictions, setPredictions] = useState<Prediction[]>([]);
   const [evaluationJobs, setEvaluationJobs] = useState<Job[]>([]);
   const [evaluationBusy, setEvaluationBusy] = useState(false);
+  const [evaluationOpen, setEvaluationOpen] = useState(false);
   const [evaluationPredictionId, setEvaluationPredictionId] = useState("");
   const [evaluationReferenceLayerId, setEvaluationReferenceLayerId] = useState<number | null>(null);
   const [evaluationLabelField, setEvaluationLabelField] = useState("");
@@ -1555,9 +1561,10 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [aoiDrawMode]);
 
   useEffect(() => {
+    if (!evaluationOpen) return;
     const reference = layers.find((layer) => layer.id === evaluationReferenceLayerId && layer.layer_type === "vector");
     if (reference && !geojson[reference.id]) loadVector(reference).catch((err) => setError(err.message));
-  }, [evaluationReferenceLayerId, layers, geojson]);
+  }, [evaluationOpen, evaluationReferenceLayerId, layers, geojson]);
 
   useEffect(() => {
     localStorage.setItem(notificationStorageKey(auth.user.id, "read"), JSON.stringify(readNotificationKeys.slice(-300)));
@@ -1668,14 +1675,16 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             listLayers(auth.token, project.id).then((items) => {
               setLayers(items);
               const outputIds = [...new Set([current.probability_layer_id, current.binary_layer_id, current.class_layer_id, current.vector_layer_id, ...items.filter((item) => item.metadata.prediction_id === current.id).map((item) => item.id)].filter((id): id is number => typeof id === "number"))];
-              if (outputIds.length) setActiveLayerIds((active) => [...new Set([...active, ...outputIds])]);
+              const automaticOutputs = items.filter((item) => outputIds.includes(item.id) && !isLargePredictionVector(item));
+              if (automaticOutputs.length) setActiveLayerIds((active) => [...new Set([...active, ...automaticOutputs.map((item) => item.id)])]);
               const resultVector = items.find((item) => item.id === current.vector_layer_id);
-              if (resultVector) {
-                setSelectedLayerId(resultVector.id);
-                const bounds = getLayerBounds(resultVector);
+              const resultToSelect = resultVector && !isLargePredictionVector(resultVector) ? resultVector : automaticOutputs.find((item) => item.id === (current.class_layer_id || current.binary_layer_id)) || automaticOutputs[0];
+              if (resultToSelect) {
+                setSelectedLayerId(resultToSelect.id);
+                const bounds = getLayerBounds(resultToSelect);
                 if (bounds) setFitBounds(bounds);
               }
-              items.filter((item) => outputIds.includes(item.id)).forEach((item) => {
+              automaticOutputs.forEach((item) => {
                 if (item.layer_type === "vector") loadVector(item).catch((err) => setError(err.message));
                 if (item.layer_type === "raster") loadRasterPreview(item).catch((err) => setError(err.message));
               });
@@ -3029,7 +3038,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <button className="primary-button compact-button" disabled={!predictionLayerId || !predictionModelSelection || predictionInProgress || tesseraPreparationInProgress || (tesseraModelSelected && !predictionRasterIsTesseraReady)}>{predictionBusy ? "Enviando solicitud…" : predictionInProgress ? "Predicción en curso…" : tesseraPreparationInProgress ? "Esperando preparación TESSERA…" : tesseraModelSelected && !predictionRasterIsTesseraReady ? "Prepara el GeoTIFF para predecir" : "Ejecutar predicción"}</button>
               {(predictionBusy || latestPrediction) && <div className={"prediction-status " + (predictionBusy ? "running" : latestPrediction?.status || "")} role="status" aria-live="polite" aria-atomic="true" aria-busy={predictionInProgress}>
                 <div className="prediction-status-heading"><span className={predictionInProgress ? "prediction-spinner" : "prediction-status-dot"} aria-hidden="true" /><strong>{predictionBusy ? "Enviando a GeoCrop…" : predictionStatusLabel(latestPrediction?.status || "")}</strong>{!predictionBusy && latestPrediction && ["queued", "running"].includes(latestPrediction.status) && <button type="button" className="prediction-cancel-button" onClick={handleCancelPrediction} disabled={predictionCancelBusy} aria-label="Cancelar predicción" title="Cancelar predicción"><X size={12} aria-hidden="true" /><span>{predictionCancelBusy ? "Solicitando…" : "Cancelar"}</span></button>}</div>
-                <p>{predictionBusy ? "Preparando la solicitud." : latestPrediction?.status === "queued" ? "La predicción está en cola y comenzará en breve." : latestPrediction?.status === "running" ? "GeoCrop está procesando el GeoTIFF. Puedes cancelar; se detendrá en el siguiente punto seguro." : latestPrediction?.status === "cancelling" ? "Se recibió la solicitud. GeoCrop está deteniendo el proceso y limpiando los archivos parciales." : latestPrediction?.status === "cancelled" ? "Predicción cancelada. Los resultados parciales se descartaron." : latestPrediction?.status === "succeeded" ? latestPredictionIsMulticlass ? "Predicción completada. Consulta las capas disponibles." : "Resultados listos: " + (latestPrediction.summary.polygon_count ?? 0) + " polígonos. Se agregaron al mapa." : latestPrediction?.status === "failed" ? String(latestPrediction.summary.error || "La predicción no pudo completarse.") : ""}</p>
+                <p>{predictionBusy ? "Preparando la solicitud." : latestPrediction?.status === "queued" ? "La predicción está en cola y comenzará en breve." : latestPrediction?.status === "running" ? "GeoCrop está procesando el GeoTIFF. Puedes cancelar; se detendrá en el siguiente punto seguro." : latestPrediction?.status === "cancelling" ? "Se recibió la solicitud. GeoCrop está deteniendo el proceso y limpiando los archivos parciales." : latestPrediction?.status === "cancelled" ? "Predicción cancelada. Los resultados parciales se descartaron." : latestPrediction?.status === "succeeded" ? latestPredictionIsMulticlass ? "Predicción completada. Consulta las capas disponibles." : "Resultados listos: " + (latestPrediction.summary.polygon_count ?? 0) + " polígonos. Consulta las capas disponibles." : latestPrediction?.status === "failed" ? String(latestPrediction.summary.error || "La predicción no pudo completarse.") : ""}</p>
+                {latestPrediction?.status === "succeeded" && layers.some((layer) => layer.id === latestPrediction.vector_layer_id && isLargePredictionVector(layer) && !activeLayerIds.includes(layer.id)) && <p>La capa de polígonos es grande. Para verla, actívala desde «Capas»; puede tardar en dibujarse.</p>}
                 {predictionBusy ? <p className="prediction-progress-label">Enviando solicitud…</p> : predictionInProgress && <>
                   <div className="prediction-progress-label"><span>{predictionStage}</span><strong>{predictionProgressPercent}%</strong></div>
                   <div className="prediction-progress" role="progressbar" aria-label="Avance de la predicción" aria-valuemin={0} aria-valuemax={100} aria-valuenow={predictionProgressPercent} aria-valuetext={`${predictionProgressPercent}% · ${predictionStage}`}><span style={{ width: `${predictionProgressPercent}%` }} /></div>
@@ -3040,7 +3050,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                 return <div className="prediction-history-row" key={item.id}><div><strong>{predictionStatusLabel(item.status)}</strong><small>{new Date(item.created_at).toLocaleString()} · {item.id.slice(0, 8)}</small></div><button type="button" className="resource-delete-button" aria-label={`Eliminar predicción ${item.id.slice(0, 8)}`} title={active ? "Espera a que termine o cancélala antes de eliminarla" : "Eliminar predicción y sus resultados"} disabled={active || predictionDeleting} onClick={() => setPredictionDeleteTarget(item)}><Trash2 size={13} /></button></div>;
               })}</div></details>}
             </form> : <div className="empty-mini"><Activity size={18} /><span>{detectionSetupMessage}</span></div>}
-            <details className="spatial-evaluation-section">
+            <details className="spatial-evaluation-section" onToggle={(event) => setEvaluationOpen(event.currentTarget.open)}>
               <summary>Evaluar calidad con referencia independiente <span>Compara los valores de probabilidad con polígonos que tienen etiquetas de terreno verificadas.</span></summary>
               <div className="evaluation-explainer"><strong>¿Qué hace?</strong><p>Contrasta el raster de probabilidad de una predicción binaria con los polígonos de una capa vectorial. Informa precisión, recall, F1, especificidad, exactitud balanceada y curvas ROC/precisión-recall. No vuelve a entrenar el modelo.</p><ol><li>Elige una predicción terminada y una capa de referencia.</li><li>Selecciona el campo con las especies/etiquetas y la clase positiva.</li><li>Para cerezo, puedes tratar todas las demás etiquetas no vacías como negativas.</li></ol><p>Solo cuenta píxeles válidos dentro de los polígonos; las zonas sin etiqueta, solapes y NoData se excluyen. Usa referencia independiente del entrenamiento y del ajuste del umbral para que las métricas midan generalización.</p></div>
               <form className="spatial-evaluation-form" onSubmit={handleCreateModelEvaluation}>

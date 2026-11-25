@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-25 — Rendimiento de capas grandes
+
+- Compresión de GeoJSON en el proxy y carga diferida de la referencia de
+  evaluación hasta abrir la sección correspondiente.
+- Las nuevas predicciones presentan primero sus rasteres cuando los polígonos
+  son muy numerosos; el usuario puede activar la capa vectorial desde Capas.
+  La selección de capas previa se conserva.
+- Mediciones y límites en `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+
 ## 2026-11-25 — Nombres de datasets y visibilidad del mapa
 
 - Los datasets pueden renombrarse desde el flujo de entrenamiento. La API actualiza

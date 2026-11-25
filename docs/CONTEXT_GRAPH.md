@@ -12,6 +12,10 @@ próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
 
 ## Cambios vigentes al 2026-11-25
 
+- Los GeoJSON se comprimen en nginx. Las nuevas capas vectoriales de predicción
+  de 50.000 geometrías o 25 MiB se activan manualmente desde Capas; la referencia
+  de evaluación se descarga al abrir su sección. Véase la revisión de rendimiento.
+
 - La API permite cambiar el nombre visible de un dataset dentro de su proyecto.
   El CSV y los experimentos siguen vinculados por ID. La SPA guarda las capas
   activas por usuario y proyecto en `localStorage` y restaura la selección tras
