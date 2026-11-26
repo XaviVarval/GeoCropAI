@@ -8,15 +8,17 @@ Integration contract (cache_dir must be private, trusted and shared by workers):
   from the worker. No expensive preparation happens in ``query_viewport``.
 * Once ``ready``, call ``query_viewport(path, bbox, limit, cache_dir=...)``.
   Return both ``result.geojson`` and ``result.exceeded``. True means partial;
-  the client must narrow the extent or otherwise handle the omitted features.
+  the map may draw this bounded preview and must tell the user that more data
+  is available by narrowing or moving the extent.
 * Stale/missing caches raise CacheNotReadyError. Invalid input raises ValueError,
   configured resource bounds raise ResourceLimitError, and a source changed
   during preparation/query raises SourceChangedError. Map these explicitly.
 
 Bbox is (west, south, east, north), longitude/latitude WGS84; antimeridian
-crossings must be split by the caller. Intersections are exact and original
-features, including IDs, nested properties, Z coordinates and foreign members,
-are returned in source order. Null/empty geometry never intersects.
+crossings must be split by the caller. Intersections use exact source geometry.
+The default query returns original features in source order; callers may request
+a display-only geometry simplification. IDs, properties, Z coordinates and
+foreign members are retained. Null/empty geometry never intersects.
 
 Preparation streams one feature at a time into a private temporary GeoPackage
 with an R-tree, then publishes atomically after checking source identity, size,
@@ -37,17 +39,22 @@ import json
 import math
 import os
 from pathlib import Path
+import random
+import sqlite3
 import tempfile
 
 import fiona
-from shapely.geometry import box, shape
+from shapely.geometry import box, mapping, shape
 
 MAX_SOURCE_BYTES = 1024 * 1024 * 1024
 MAX_FEATURES = 1_000_000
 MAX_FEATURE_BYTES = 8 * 1024 * 1024
 MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024
-MAX_RESULTS = 10_000
-MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+# Thousands of detailed polygons are still expensive to parse and paint in a
+# browser, even with Leaflet's canvas renderer. Keep each response small; zooming
+# in requests the next, spatially narrower viewport from the source index.
+MAX_RESULTS = 2_000
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_CANDIDATES = 500_000
 _BATCH = 1000
 
@@ -78,6 +85,18 @@ class ViewportResult:
 class CacheStatus:
     state: str
     features_processed: int = 0
+
+
+def _coordinate_count(geometry) -> int:
+    """Count vertices cheaply before spending time simplifying a display shape."""
+    if geometry.geom_type == 'Polygon':
+        return len(geometry.exterior.coords) + sum(len(ring.coords) for ring in geometry.interiors)
+    if hasattr(geometry, 'geoms'):
+        return sum(_coordinate_count(part) for part in geometry.geoms)
+    try:
+        return len(geometry.coords)
+    except (NotImplementedError, AttributeError):
+        return 0
 
 
 def _signature(path):
@@ -299,9 +318,25 @@ def prepare_cache(path: Path, cache_dir: Path) -> CacheStatus:
                     pass
 
 
-def query_viewport(path: Path, bbox, limit: int, *, cache_dir: Path) -> ViewportResult:
+def query_viewport(
+    path: Path,
+    bbox,
+    limit: int,
+    *,
+    cache_dir: Path,
+    response_byte_limit: int | None = None,
+    simplify_tolerance: float = 0.0,
+) -> ViewportResult:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_RESULTS:
         raise ValueError(f'limit must be an integer between 1 and {MAX_RESULTS}')
+    if response_byte_limit is None:
+        response_byte_limit = MAX_RESPONSE_BYTES
+    if (isinstance(response_byte_limit, bool) or not isinstance(response_byte_limit, int)
+            or not 1 <= response_byte_limit <= MAX_RESPONSE_BYTES):
+        raise ValueError(f'response_byte_limit must be an integer between 1 and {MAX_RESPONSE_BYTES}')
+    if (isinstance(simplify_tolerance, bool) or not isinstance(simplify_tolerance, (int, float))
+            or not math.isfinite(simplify_tolerance) or simplify_tolerance < 0):
+        raise ValueError('simplify_tolerance must be a finite non-negative number')
     try:
         if len(bbox) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in bbox):
             raise ValueError
@@ -315,24 +350,95 @@ def query_viewport(path: Path, bbox, limit: int, *, cache_dir: Path) -> Viewport
     cache, _, _ = _paths(path, cache_dir)
     if _cache_signature(cache) != sig:
         raise CacheNotReadyError('cache missing or stale; enqueue preparation')
-    area = box(west, south, east, north)
     features, response_bytes, candidates = [], 0, 0
+    selected_ids: set[int] = set()
+    oversized_ids: set[int] = set()
+    oversized_feature_seen = False
     exceeded = False
-    with fiona.open(cache, layer='features') as collection:
-        for row in collection.filter(bbox=bbox):
-            candidates += 1
-            if candidates > MAX_CANDIDATES:
-                raise ResourceLimitError('viewport exceeds MAX_CANDIDATES')
-            if not shape(row.geometry).intersects(area):
-                continue
-            if len(features) == limit:
+    # Small requests retain source/FID order for compatibility. Large partial
+    # responses otherwise cluster at the first source records, so allocate a
+    # quota per viewport cell and sample candidate FIDs within each cell.
+    spatial_sampling = limit >= 256
+    grid_size = 12 if spatial_sampling else 1
+    cell_total = grid_size * grid_size
+    base_quota, extra_quota = divmod(limit, cell_total)
+    cell_specs = []
+    for cell_index in range(cell_total):
+        row_index, column_index = divmod(cell_index, grid_size)
+        cell_west = west + (east - west) * column_index / grid_size
+        cell_east = east if column_index == grid_size - 1 else west + (east - west) * (column_index + 1) / grid_size
+        cell_south = south + (north - south) * row_index / grid_size
+        cell_north = north if row_index == grid_size - 1 else south + (north - south) * (row_index + 1) / grid_size
+        cell_specs.append((cell_index, (cell_west, cell_south, cell_east, cell_north), base_quota + (1 if cell_index < extra_quota else 0)))
+
+    seed_source = f'{sig!r}:{west:.6f}:{south:.6f}:{east:.6f}:{north:.6f}'
+    seed = int.from_bytes(hashlib.sha256(seed_source.encode('ascii')).digest()[:4], 'big')
+    if spatial_sampling:
+        random.Random(seed).shuffle(cell_specs)
+    connection = sqlite3.connect(cache.as_uri() + '?mode=ro', uri=True)
+    try:
+        connection.execute('PRAGMA query_only=ON')
+        for cell_index, cell_bounds, cell_quota in cell_specs:
+            cell_west, cell_south, cell_east, cell_north = cell_bounds
+            cell_area = box(*cell_bounds)
+            cell_features = 0
+            candidate_limit = min(MAX_CANDIDATES, max(64, cell_quota * 16))
+            order_by = (
+                '((f.fid * 1103515245 + ?) % 2147483647)'
+                if spatial_sampling else 'f.fid'
+            )
+            order_parameters = (seed + cell_index * 2654435761,) if spatial_sampling else ()
+            rows = connection.execute(
+                'SELECT f.fid, f.feature_json '
+                'FROM rtree_features_geom AS r '
+                'JOIN features AS f ON f.fid = r.id '
+                'WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ? '
+                f'ORDER BY {order_by} LIMIT ?',
+                (cell_east, cell_west, cell_north, cell_south, *order_parameters, candidate_limit + 1),
+            ).fetchall()
+            if len(rows) > candidate_limit:
                 exceeded = True
+                rows = rows[:candidate_limit]
+            remaining_candidates = MAX_CANDIDATES - candidates
+            if len(rows) > remaining_candidates:
+                exceeded = True
+                rows = rows[:max(0, remaining_candidates)]
+            candidates += len(rows)
+
+            for feature_id, raw in rows:
+                if feature_id in selected_ids or feature_id in oversized_ids:
+                    continue
+                feature = json.loads(raw)
+                geometry = shape(feature['geometry'])
+                if not geometry.intersects(cell_area):
+                    continue
+                if cell_features >= cell_quota or len(features) >= limit:
+                    exceeded = True
+                    break
+
+                if simplify_tolerance > 0 and _coordinate_count(geometry) > 64:
+                    simplified = geometry.simplify(float(simplify_tolerance), preserve_topology=True)
+                    # Keep sub-pixel features visible instead of dropping them when
+                    # simplification collapses their geometry.
+                    if not simplified.is_empty:
+                        feature['geometry'] = mapping(simplified)
+                encoded = json.dumps(feature, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+                encoded_size = len(encoded.encode('utf8'))
+                if response_bytes + encoded_size > response_byte_limit:
+                    exceeded = True
+                    oversized_ids.add(feature_id)
+                    oversized_feature_seen = True
+                    continue
+                response_bytes += encoded_size
+                features.append(feature)
+                selected_ids.add(feature_id)
+                cell_features += 1
+            if candidates >= MAX_CANDIDATES:
                 break
-            raw = row.properties['feature_json']
-            response_bytes += len(raw.encode('utf8'))
-            if response_bytes > MAX_RESPONSE_BYTES:
-                raise ResourceLimitError('viewport exceeds MAX_RESPONSE_BYTES')
-            features.append(json.loads(raw))
+    finally:
+        connection.close()
+    if oversized_feature_seen and not features:
+        raise ResourceLimitError('a single viewport feature exceeds response_byte_limit')
     if _signature(path) != sig:
         raise SourceChangedError('GeoJSON source changed while querying')
     return ViewportResult({'type': 'FeatureCollection', 'features': features}, exceeded)

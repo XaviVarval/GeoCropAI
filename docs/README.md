@@ -15,7 +15,7 @@ empieza por el [mapa del proyecto](PROJECT_MAP.md), los
 | [standards/ISO_ALIGNMENT_MATRIX.md](standards/ISO_ALIGNMENT_MATRIX.md) | Trazabilidad de alineación con ISO, NIST y OWASP; no certificación. |
 | [security/SECURITY_AUDIT_2026-11.md](security/SECURITY_AUDIT_2026-11.md) | Alcance, controles corregidos y riesgos de seguridad pendientes. |
 | [quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md](quality/QUALITY_AND_PERFORMANCE_AUDIT_2026-11.md) | Hallazgos de fiabilidad/rendimiento y plan de medición. |
-| [quality/PERFORMANCE_REVIEW_2026-11-25.md](quality/PERFORMANCE_REVIEW_2026-11-25.md) | Mediciones actuales, mejoras del visor y prioridades de rendimiento. |
+| [quality/PERFORMANCE_REVIEW_2026-11-25.md](quality/PERFORMANCE_REVIEW_2026-11-25.md) | Mediciones actualizadas al 2026-11-26, mejoras del visor, límites y prioridades de rendimiento. |
 | [operations/OPERATIONS_RUNBOOK.md](operations/OPERATIONS_RUNBOOK.md) | Secrets, Docker Compose, backup, actualización y recuperación. |
 | [ROADMAP.md](ROADMAP.md) | Trabajo siguiente y líneas futuras. |
 | [CHANGELOG.md](CHANGELOG.md) | Cambios por fecha. |

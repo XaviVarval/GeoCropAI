@@ -1,6 +1,6 @@
 # GeoCropAI — grafo de contexto vivo
 
-> Snapshot: 2026-11-25. Este archivo es el índice corto que se debe leer al
+> Snapshot: 2026-11-26. Este archivo es el índice corto que se debe leer al
 > comenzar un nuevo chat o delegar trabajo a un agente.
 
 ## Cómo usarlo
@@ -10,13 +10,14 @@ No volver a recorrer todo el repositorio salvo que una arista o un riesgo lo
 requiera. Después de cada ciclo importante actualizar estado, decisiones y
 próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
 
-## Cambios vigentes al 2026-11-25
+## Cambios vigentes al 2026-11-26
 
-- Las capas grandes de predicción se consultan por extensión visible mediante
-  caché GeoPackage derivada; el inspector informa que los filtros y recuentos
-  se refieren a esa extensión. Las operaciones científicas conservan el origen.
-  La limpieza TESSERA reduce estructuras duplicadas y los logs registran
-  tiempos de fases de entrenamiento y predicción.
+- Las capas vectoriales grandes combinan cobertura general rasterizada desde
+  caché derivada y detalle GeoJSON de la ventana. El filtro se aplica a la
+  cobertura completa; los recuentos de atributos describen la muestra visible,
+  mientras que las categorías declaradas se completan desde metadatos. Los
+  flujos científicos y las descargas conservan las fuentes completas. TESSERA
+  reduce estructuras duplicadas y los logs registran tiempos de fases.
 
 - Los GeoJSON se comprimen en nginx. Las nuevas capas vectoriales de predicción
   de 50.000 geometrías o 25 MiB se activan manualmente desde Capas; la referencia
@@ -36,9 +37,11 @@ próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
   hijo aislado. **Cancelar** termina el proceso, marca el experimento como
   `cancelled` y elimina el checkpoint parcial; la cola no persiste reinicios.
 - El visor usa zoom gradual, deduplica descargas GeoJSON simultáneas y libera
-  datos/previews al cambiar de proyecto. Una capa vectorial visible mide
-  32,4 MiB y las nueve visibles del proyecto 17 suman 56,1 MiB; la carga
-  por extensión visible es la siguiente mejora. Ver
+  datos/previews al cambiar de proyecto. Las capas vectoriales grandes se
+  representan con una cobertura general transparente cacheada y detalle
+  GeoJSON por ventana; los filtros de etiquetas afectan toda la cobertura.
+  Las categorías multiclase declaradas se ofrecen aunque no caigan en la
+  muestra visible. Los TIFF usan teselas XYZ leídas por ventanas. Ver
   `docs/quality/PERFORMANCE_REVIEW_2026-11-25.md`.
 - `graphify-out/` contiene el grafo estructural local actualizado. Este
   resumen, la nota de contexto vivo de Obsidian y los documentos fuente se
@@ -59,6 +62,10 @@ flowchart LR
     LayerOrder[Orden de capas por proyecto]
     LayerPanes[Leaflet panes / z-index]
     FitBounds[Zoom a extensión de capa]
+    VectorOverview[Resumen vectorial completo cacheado]
+    VectorViewport[GeoJSON detallado por ventana]
+    RasterTiles[Teselas raster XYZ por ventana]
+    LayerFilters[Filtros de etiquetas y clases]
     BulkDelete[Selección múltiple y eliminación atómica]
     API[API FastAPI / studio]
     TesseraWorker[Worker TESSERA privado]
@@ -98,6 +105,15 @@ flowchart LR
     Web --> MapCanvas
     MapCanvas --> LayerManager
     LayerManager --> API
+    LayerManager --> VectorOverview
+    LayerManager --> VectorViewport
+    LayerManager --> RasterTiles
+    LayerManager --> LayerFilters
+    VectorOverview --> API
+    VectorViewport --> API
+    RasterTiles --> API
+    LayerFilters --> VectorOverview
+    LayerFilters --> VectorViewport
     LayerManager --> LayerOrder
     LayerManager --> LayerRename
     LayerRename --> API
@@ -290,6 +306,11 @@ flowchart LR
    de Earth Engine. Mantener `automatic` como alternativa.
 
 ## Artefactos de grafo
+
+- Graphify se regeneró el 2026-11-26 con `graphify update .`: 5587 nodos,
+  13690 relaciones y 212 comunidades. `graph.json`, `GRAPH_REPORT.md` y la
+  vista agregada `graph.html` se actualizaron localmente. La extracción fue
+  estructural, sin LLM ni reindexación semántica de las notas de Obsidian.
 
 - Diagnóstico GEE de dataset: el asset `CEREZO_2022_MAULE_CC` tiene 9344
   polígonos y una sola etiqueta. El perfil Sentinel-2 + Sentinel-1 construye

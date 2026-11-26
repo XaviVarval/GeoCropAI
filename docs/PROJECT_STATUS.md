@@ -1,6 +1,6 @@
 # Estado actual de GeoCropAI
 
-Actualizado: 2026-11-25
+Actualizado: 2026-11-26
 
 ## Producto
 
@@ -17,10 +17,14 @@ las asociaciones de entrenamiento. La selección de capas visibles se conserva
 por usuario y proyecto en el almacenamiento de este navegador; no se sincroniza
 entre equipos.
 
-Las capas de predicción grandes se consultan por la extensión visible mediante
-una caché espacial en disco. Al superar sus límites, el mapa solicita acercar;
-el inspector refleja los atributos de la vista y la descarga conserva el
-archivo completo. Las mediciones figuran en `quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+Las capas vectoriales grandes combinan un resumen rasterizado transparente de
+toda su extensión con geometrías GeoJSON de la ventana visible. Esto mantiene
+la distribución completa al alejar el mapa y los objetos detallados al acercar;
+el resumen respeta filtros de etiquetas y clases multiclase. El inspector usa
+una muestra de la ventana para mostrar atributos y filtros, con las clases
+completas de metadatos. Los GeoTIFF grandes se sirven por teselas XYZ acotadas.
+Las mediciones y límites figuran en
+`quality/PERFORMANCE_REVIEW_2026-11-25.md`.
 
 El flujo experimental TESSERA v1.1/dClimate 2024 admite datasets de 128
 embeddings o 188 variables combinadas y entrenamiento binario o multiclase.
@@ -85,9 +89,11 @@ ubicaciones.
   arrastrar y soltar además de los controles con flechas. El nombre visible de
   una capa se puede editar desde su inspector sin renombrar el archivo fuente.
 - El visor usa zoom gradual, comparte las descargas simultáneas de una misma
-  capa vectorial y libera GeoJSON/previews al cambiar de proyecto. La revisión
-  de rendimiento documenta que las capas vectoriales grandes aún requieren
-  carga espacial por extensión visible.
+  capa vectorial y libera GeoJSON/previews al cambiar de proyecto. Las capas
+  grandes mantienen cobertura completa con un resumen rasterizado en caché y
+  reservan las geometrías vectoriales detalladas para la extensión visible;
+  las capas medianas conservan el render vectorial completo. Véase la revisión
+  de rendimiento para medidas, topes y límites de detalle.
 - Drive entrega TIFF(s), no un ZIP. El usuario descarga el resultado y, si son
   teselas, las comprime para cargarlas como mosaico; no existe importación
   automática desde Drive.

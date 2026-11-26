@@ -2,7 +2,7 @@
 
 > Vista: [mapa interactivo de arquitectura](../../.archify/architecture-geocropai-actual-20261112-010944/arquitectura-geocropai.html) · [índice de documentación](README.md).
 
-**Revisión:** 2026-11-24
+**Revisión:** 2026-11-26
 
 **Alcance:** lectura del grafo Graphify existente, verificación de rutas y procesos en el código, `docker-compose.yml` y estado de contenedores. No describe una arquitectura futura.
 
@@ -156,6 +156,21 @@ El flujo TESSERA de Studio puede crear un CSV de entrenamiento desde polígonos 
 Studio acepta modelos importados en `.zip` portable o `.pkl` de confianza. El segundo se convierte mediante `model-importer`, que no tiene red ni monta los volúmenes de datos, modelos o secretos; solo el ZIP validado se registra en `app_models`. La ruta legacy `/modelo/cargar` responde HTTP 410 y no deserializa pickles dentro de la API. Las predicciones consultan cancelación en puntos seguros y liberan su transacción inicial antes del cálculo para que el avance y la cancelación no se bloqueen mutuamente. Las predicciones terminadas pueden borrarse junto con sus salidas; las imágenes de entrada se conservan.
 
 ## 6. Hallazgos y prioridades
+
+### Visualización del mapa
+
+Las capas vectoriales grandes se sirven en dos escalas: una imagen general
+transparente derivada y almacenada en caché cubre toda la extensión; el endpoint
+`/api/v1/layers/{layer_id}/viewport` entrega geometrías GeoJSON de la ventana
+actual para inspección y selección. El endpoint
+`/api/v1/layers/{layer_id}/overview.png` genera la cobertura general en segundo
+plano y respeta filtros de atributos/clases. Las categorías del inspector se
+completan con metadatos, aunque la ventana consultada no contenga ejemplos de
+ellas. Los rasteres se presentan con
+`/api/v1/layers/{layer_id}/tiles/{z}/{x}/{y}.png`, leyendo solo la ventana
+necesaria del GeoTIFF. Estas cachés son derivadas: no alteran los archivos
+fuente ni las exportaciones completas. Al alejar, entidades menores que un
+píxel pueden agregarse en el resumen; acercando se recupera el detalle vectorial.
 
 1. **La división GEE está alineada con lo conversado:** CSV pequeño/usable entra al proyecto automáticamente; el stack grande se exporta a Drive de la persona y el usuario lo sube cuando vaya a predecir.
 2. **Drive es una etapa manual, no una integración de importación.** Si más adelante se desea eliminar la descarga/re-carga manual, se puede añadir un importador que copie el resultado de Drive a `app_data`; eso no elimina el espacio local requerido ni el tiempo de transferencia.

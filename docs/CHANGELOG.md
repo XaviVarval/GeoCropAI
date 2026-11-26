@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-11-26 — Cobertura completa y filtros de capas grandes
+
+- El visor conserva la cobertura completa de vectores grandes con un resumen
+  rasterizado transparente y carga las geometrías detalladas por ventana para
+  inspección. Los filtros de etiqueta y las clases multiclase se reflejan en
+  toda la cobertura, incluso cuando una categoría no está en la muestra visible.
+- Se añadieron teselas XYZ con lectura acotada por ventana para visualizar
+  GeoTIFF grandes y cachés derivadas para los resúmenes vectoriales.
+- Se corrigió la consulta al inspector de la capa seleccionada: puede obtener
+  atributos y controles de filtro sin activar la capa, y usa metadatos para
+  completar las categorías disponibles.
+- La revisión de rendimiento conserva mediciones, límites, verificación en la
+  interfaz y trabajo pendiente: `quality/PERFORMANCE_REVIEW_2026-11-25.md`.
+
 ## 2026-11-25 — Vista espacial e instrumentación
 
 - El mapa carga por extensión las capas grandes de predicción usando un índice

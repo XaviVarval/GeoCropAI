@@ -1,6 +1,6 @@
 # Mapa actual del proyecto GeoCropAI
 
-Actualizado: 2026-11-25
+Actualizado: 2026-11-26
 
 Este es el punto de entrada para distinguir qué código ejecuta el producto,
 qué herramientas CLI se conservan y qué material es histórico. Para configurar
@@ -33,6 +33,7 @@ flowchart LR
 | --- | --- |
 | web/ | SPA React/TypeScript de GeoCrop Studio. |
 | src/api/main.py y src/api/routes/ | API, autenticación, proyectos, capas, GEE, entrenamiento y predicción. |
+| src/api/vector_viewport.py, src/api/vector_overview.py y src/api/raster_tiles.py | Índice espacial y detalle vectorial por ventana, cobertura vectorial general cacheada y teselas XYZ de raster. |
 | src/data/gee_oauth.py | OAuth por usuario para Earth Engine y el Drive asociado. |
 | src/data/gee_studio.py y src/data/gee_common.py | CSV y exportación anual del composite Sentinel-2 de 50 bandas; salida automática o solicitud de un COG único a Drive. |
 | src/data/tessera_dataset.py, src/data/tessera_stack.py y docker/tessera_worker.py | Dataset TESSERA binario/multiclase y preparación del GeoTIFF compatible con el modelo. |
@@ -42,6 +43,18 @@ flowchart LR
 | config/ | Configuración YAML de los componentes Python actuales. |
 | docker-compose.yml, Dockerfile, web/Dockerfile y docker/bootstrap_runtime.sh | Construcción y ejecución de servicios Docker. |
 | tests/ | Pruebas de API, GEE, modelos, raster y plataforma. |
+
+### Renderizado de capas geoespaciales
+
+El mapa mantiene completas las capas grandes en todos los niveles de zoom sin
+transferir cientos de miles de entidades a Leaflet: muestra una imagen
+transparente derivada que cubre la extensión total y solicita GeoJSON de la
+ventana para inspeccionar/seleccionar las geometrías detalladas. Los filtros de
+etiqueta y clase se aplican al resumen completo; el inspector usa la ventana
+para recuentos y atributos e incluye las categorías declaradas en metadatos,
+aunque no aparezcan en la muestra. Los TIFF se visualizan mediante teselas XYZ
+con lectura por ventanas. Los archivos fuente y las descargas completas no se
+simplifican ni se alteran.
 
 ### Herramientas que se conservan
 
@@ -77,7 +90,7 @@ El inventario completo, incluidos archivos ocultos y entrypoints, está en
 | secrets/ y .env | Secretos locales | No compartir ni mover; están excluidos de Git/Docker. |
 | assets/ | Recursos gráficos del producto | Se conservan en su ubicación. |
 | Bóveda GeocropAI/ | Bóveda de conocimiento Obsidian | No es runtime. Conservar el material del usuario; actualizar las notas fuente de forma dirigida mientras existan decenas de miles de notas generadas. |
-| graphify-out/ | Índice generado de código y documentos | No es runtime. Se actualiza con `graphify update .`; `graph.json`, `GRAPH_REPORT.md` y `graph.html` se regeneraron el 2026-11-25. El grafo y las notas generadas de la bóveda están excluidos de Git; `docs/CONTEXT_GRAPH.md` y la nota de contexto vivo de Obsidian conservan el resumen compartido. |
+| graphify-out/ | Índice generado de código y documentos | No es runtime. Se actualiza con `graphify update .`; su fecha y estado se anotan en `docs/CONTEXT_GRAPH.md`. El grafo y las notas generadas de la bóveda están excluidos de Git; `docs/CONTEXT_GRAPH.md` y la nota de contexto vivo de Obsidian conservan el resumen compartido. |
 | docs/ | Documentación vigente | Historiales, auditorías y manuales anteriores se movieron a `legacy/documentation/`; `docs/README.md` mantiene el índice. |
 | experiments/ | Investigación vigente | Conserva `active/` y `validation/`; `historical/` se archivó en `legacy/experiments/`. |
 | scripts/ | Utilidades operativas/CLI | Se conservan: algunos servicios las invocan como subprocesos. |

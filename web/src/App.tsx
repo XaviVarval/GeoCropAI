@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
+import * as L from "leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
 import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
 import { API_BASE, ApiError, cancelGeeJob, cancelJob, cancelPrediction, cancelTraining, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTesseraDataset, createTesseraPreparation, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listTesseraPreparations, listUsers, login, logout, register, renameDataset, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type TesseraDatasetFeatureContract, type User } from "./api";
@@ -455,6 +456,18 @@ function isLargePredictionVector(layer: Layer) {
   return isPredictionVector(layer) && (count >= 50000 || layer.size_bytes >= 25 * 1024 * 1024);
 }
 
+function isViewportVector(layer: Layer) {
+  const count = Number(layer.metadata.feature_count ?? layer.metadata.polygon_count ?? 0);
+  // Keep medium layers as real vectors across every zoom. The viewport/raster
+  // overview path is reserved for collections that are expensive to render whole.
+  return layer.layer_type === "vector" && (count >= 12_000 || layer.size_bytes >= 8 * 1024 * 1024);
+}
+
+function usesVectorOverview(layer: Layer) {
+  const count = Number(layer.metadata.feature_count ?? layer.metadata.polygon_count ?? 0);
+  return layer.layer_type === "vector" && (count >= 3_000 || layer.size_bytes >= 4 * 1024 * 1024);
+}
+
 function defaultVectorColor(layer: Layer) {
   return isPredictionVector(layer) ? "#ffb000" : "#35d09a";
 }
@@ -466,6 +479,22 @@ function multiclassLabels(layer: Layer): string[] {
 
 function classColor(id: number): string {
   return `hsl(${(id * 137.508 + 150) % 360} 72% 55%)`;
+}
+
+function classColorHex(id: number): string {
+  const hue = ((id * 137.508 + 150) % 360) / 60;
+  const saturation = 0.72;
+  const lightness = 0.55;
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+  const secondary = chroma * (1 - Math.abs((hue % 2) - 1));
+  const channels = hue < 1 ? [chroma, secondary, 0]
+    : hue < 2 ? [secondary, chroma, 0]
+      : hue < 3 ? [0, chroma, secondary]
+        : hue < 4 ? [0, secondary, chroma]
+          : hue < 5 ? [secondary, 0, chroma]
+            : [chroma, 0, secondary];
+  const offset = lightness - chroma / 2;
+  return `#${channels.map((channel) => Math.round((channel + offset) * 255).toString(16).padStart(2, "0")).join("")}`;
 }
 
 function isMulticlassPrediction(prediction: Prediction, layers: Layer[], experiments: Experiment[], models: ModelArtifact[]): boolean {
@@ -494,14 +523,28 @@ function layerPaneName(layerId: number) {
   return `geocrop-layer-${layerId}`;
 }
 
+function renderPaneAssignments(layers: Layer[]) {
+  const assignments = new Map<number, { name: string; zIndex: number }>();
+  layers.forEach((layer, index) => {
+    // React Leaflet creates a Pane on mount, so every layer needs a unique
+    // pane name even when adjacent vector layers share the same z-order band.
+    assignments.set(layer.id, { name: layerPaneName(layer.id), zIndex: 450 + 2 * (layers.length - index) });
+  });
+  return assignments;
+}
+
 const LayerPaneStack = memo(function LayerPaneStack({ layers }: { layers: Layer[] }) {
   const map = useMap();
+  const panes = useMemo(() => renderPaneAssignments(layers), [layers]);
   useEffect(() => {
-    layers.forEach((layer, index) => {
-      const pane = map.getPane(layerPaneName(layer.id));
-      if (pane) pane.style.zIndex = String(450 + layers.length - index);
+    const applied = new Set<string>();
+    panes.forEach(({ name, zIndex }) => {
+      if (applied.has(name)) return;
+      applied.add(name);
+      const pane = map.getPane(name);
+      if (pane) pane.style.zIndex = String(zIndex);
     });
-  }, [layers, map]);
+  }, [panes, map]);
   return null;
 });
 
@@ -564,6 +607,29 @@ function defaultFeatureLabelField(analysis: FeatureAnalysis): string {
   return preferred?.name || analysis.fields.find((field) => field.filterable)?.name || analysis.propertyNames[0] || "";
 }
 
+function completeMulticlassFields(analysis: FeatureAnalysis, layer: Layer): FeatureAnalysis {
+  const classes = multiclassLabels(layer);
+  if (!classes.length) return analysis;
+  const fields = analysis.fields.map((field) => {
+    const isClassId = field.name.toLocaleLowerCase("es") === "class_id";
+    const isClassLabel = field.name.toLocaleLowerCase("es") === "class_label";
+    if (!isClassId && !isClassLabel) return field;
+    const observed = new Map(field.categories.map((category) => [category.token, category]));
+    const categories = classes.map((label, id) => {
+      const value = isClassId ? id : label;
+      const token = featureValueToken(value);
+      const existing = token === null ? undefined : observed.get(token);
+      return {
+        token: token || `class:${id}`,
+        label: isClassId ? `${id} · ${label}` : label,
+        count: existing?.count || 0,
+      };
+    });
+    return { ...field, categories, distinctCount: classes.length, filterable: categories.length >= 2 && categories.length <= MAX_FILTER_CATEGORIES };
+  });
+  return { ...analysis, fields };
+}
+
 function filteredFeatureData(data: unknown, field: string, filterValues: string[] | null): unknown {
   if (!field || filterValues === null) return data;
   const collection = recordValue(data);
@@ -608,7 +674,7 @@ function featurePopupContent(properties: Record<string, unknown>): HTMLElement {
   return container;
 }
 
-const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZIndex, color, data, previewUrl, inspectFeatures, selectionEnabled, onFeatureSelect, featureView, dataRevision }: {
+const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZIndex, color, data, previewUrl, inspectFeatures, selectionEnabled, onFeatureSelect, featureView, dataRevision, highResolutionEnabled, authToken, previewBands, onRasterTileError, onOverviewStatus }: {
   layer: Layer;
   paneName: string;
   paneZIndex: number;
@@ -620,7 +686,13 @@ const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZ
   onFeatureSelect: (layer: Layer, feature: unknown) => void;
   featureView?: VectorLayerView;
   dataRevision?: string;
+  highResolutionEnabled: boolean;
+  authToken: string;
+  previewBands: number[];
+  onRasterTileError: () => void;
+  onOverviewStatus: (layerId: number, message: string) => void;
 }) {
+  const [overviewReady, setOverviewReady] = useState(false);
   const analysis = useMemo(() => inspectFeatures
     ? analyzeFeatureProperties(data, layer.metadata.properties)
     : { featureCount: 0, fields: [], propertyNames: [] }, [inspectFeatures, data, layer.metadata.properties]);
@@ -628,44 +700,65 @@ const MapLayerRenderer = memo(function MapLayerRenderer({ layer, paneName, paneZ
   const labelField = featureView?.labelField || defaultLabelField;
   const filterValues = featureView?.filterValues ?? null;
   const renderedData = useMemo(() => filteredFeatureData(data, labelField, filterValues), [data, labelField, filterValues]);
-  if (layer.layer_type === "vector" && data) {
+  if (layer.layer_type === "vector") {
     const predictionVector = isPredictionVector(layer);
     const classes = multiclassLabels(layer);
+    const bounds = getLayerBounds(layer);
     const baseStyle = {
       color: predictionVector ? "#111820" : color,
       weight: predictionVector ? 1.35 : 2,
       opacity: predictionVector ? 0.95 : 1,
       fillColor: color,
-      fillOpacity: layer.opacity * (predictionVector ? 0.56 : 0.42),
+      fillOpacity: usesVectorOverview(layer) && overviewReady ? 0 : layer.opacity * (predictionVector ? 0.56 : 0.42),
     };
-    return <Pane name={paneName} style={{ zIndex: paneZIndex }}>
-      <GeoJSON
-        key={`${layer.id}:${inspectFeatures ? "inspect" : "static"}:${selectionEnabled ? "select" : "no-select"}:${featureView?.revision || 0}:${dataRevision || "full"}`}
-        data={renderedData as any}
-        interactive={inspectFeatures || selectionEnabled}
-        onEachFeature={inspectFeatures || selectionEnabled ? (feature, featureLayer) => {
-          const properties = recordValue(feature.properties);
-          if (inspectFeatures) {
-            featureLayer.bindTooltip(() => featureTooltipContent(labelField, properties), { sticky: true, direction: "top", opacity: 0.96 });
-            featureLayer.bindPopup(() => featurePopupContent(properties), { maxWidth: 340 });
-          }
-          if (selectionEnabled) featureLayer.on("click", (event: any) => {
-            event.originalEvent?.stopPropagation?.();
-            onFeatureSelect(layer, feature);
-          });
-        } : undefined}
-        style={classes.length ? (feature) => {
-          const id = feature?.properties?.class_id;
-          return { ...baseStyle, fillColor: typeof id === "number" && Number.isInteger(id) && id >= 0 && id < classes.length ? classColor(id) : "#89928f" };
-        } : baseStyle}
-      />
-    </Pane>;
+    return <>
+      {usesVectorOverview(layer) && <Pane name={`${paneName}-overview`} style={{ zIndex: paneZIndex - 1 }}>
+        <AuthenticatedVectorOverviewOverlay
+          layerId={layer.id}
+          checksum={layer.checksum_sha256}
+          token={authToken}
+          color={color}
+          bounds={bounds}
+          paneName={`${paneName}-overview`}
+          opacity={layer.opacity}
+          field={featureView?.filterValues === null || featureView?.filterValues === undefined ? "" : labelField}
+          filterValues={featureView?.filterValues ?? null}
+          categoryField={classes.length ? "class_id" : ""}
+          categoryColors={classes.map((_, id) => classColorHex(id))}
+          onStatus={onOverviewStatus}
+          onReady={(ready) => setOverviewReady(ready)}
+        />
+      </Pane>}
+      {Boolean(data) && <Pane name={paneName} style={{ zIndex: paneZIndex }}>
+        <GeoJSON
+          key={`${layer.id}:${inspectFeatures ? "inspect" : "static"}:${selectionEnabled ? "select" : "no-select"}:${featureView?.revision || 0}:${dataRevision || "full"}`}
+          data={renderedData as any}
+          interactive={inspectFeatures || selectionEnabled}
+          onEachFeature={inspectFeatures || selectionEnabled ? (feature, featureLayer) => {
+            const properties = recordValue(feature.properties);
+            if (inspectFeatures) {
+              featureLayer.bindTooltip(() => featureTooltipContent(labelField, properties), { sticky: true, direction: "top", opacity: 0.96 });
+              featureLayer.bindPopup(() => featurePopupContent(properties), { maxWidth: 340 });
+            }
+            if (selectionEnabled) featureLayer.on("click", (event: any) => {
+              event.originalEvent?.stopPropagation?.();
+              onFeatureSelect(layer, feature);
+            });
+          } : undefined}
+          style={classes.length ? (feature) => {
+            const id = feature?.properties?.class_id;
+            return { ...baseStyle, fillColor: typeof id === "number" && Number.isInteger(id) && id >= 0 && id < classes.length ? classColor(id) : "#89928f" };
+          } : baseStyle}
+        />
+      </Pane>}
+    </>;
   }
 
   const bounds = layer.layer_type === "raster" ? getLayerBounds(layer) : null;
-  if (layer.layer_type === "raster" && previewUrl && bounds) {
+  if (layer.layer_type === "raster" && ((previewUrl && bounds) || (highResolutionEnabled && bounds))) {
     return <Pane name={paneName} style={{ zIndex: paneZIndex }}>
-      <ImageOverlay url={previewUrl} bounds={bounds} opacity={layer.opacity} />
+      {previewUrl && bounds && <ImageOverlay url={previewUrl} bounds={bounds} opacity={layer.opacity} />}
+      {highResolutionEnabled && bounds && <AuthenticatedRasterTileOverlay layerId={layer.id} token={authToken} bands={previewBands} bounds={bounds} paneName={paneName} opacity={layer.opacity} minZoom={rasterHighResolutionMinZoom(layer)} onTileError={onRasterTileError} />}
     </Pane>;
   }
   return null;
@@ -918,6 +1011,235 @@ function defaultPreviewBandIndexes(layer: Layer): number[] {
   return Number(layer.metadata.count || 0) >= 3 ? [3, 2, 1] : [1];
 }
 
+function rasterHighResolutionMinZoom(layer: Layer): number {
+  const extent = getLayerExtent(layer);
+  const width = Number(layer.metadata.raster_width ?? layer.metadata.width);
+  const height = Number(layer.metadata.raster_height ?? layer.metadata.height);
+  if (!extent || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return 12;
+  const [west, south, east, north] = extent;
+  const latitudeRadians = ((south + north) / 2) * Math.PI / 180;
+  const latitudeScale = Math.max(Math.cos(latitudeRadians), 0.01);
+  const metersPerPixelX = Math.abs(east - west) * 111_319.49 * latitudeScale / width;
+  const metersPerPixelY = Math.abs(north - south) * 111_132.92 / height;
+  const sourceResolution = Math.max(metersPerPixelX, metersPerPixelY);
+  if (!Number.isFinite(sourceResolution) || sourceResolution <= 0) return 12;
+  const zoom = Math.ceil(Math.log2((156_543.0339 * latitudeScale) / sourceResolution));
+  return Math.max(0, Math.min(20, Number.isFinite(zoom) ? zoom : 12));
+}
+
+type RasterTileRequest = { controller: AbortController; objectUrl?: string; settled: boolean };
+
+class AuthenticatedRasterGridLayer extends L.GridLayer {
+  private requests = new WeakMap<HTMLElement, RasterTileRequest>();
+  private activeRequests = new Set<RasterTileRequest>();
+
+  constructor(private layerId: number, private token: string, private bands: string, options: L.GridLayerOptions) {
+    super(options);
+    this.on("tileunload", (event) => this.cancelTile(event.tile));
+  }
+
+  createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
+    const tile = document.createElement("img");
+    tile.alt = "";
+    tile.setAttribute("role", "presentation");
+    tile.decoding = "async";
+    const request: RasterTileRequest = { controller: new AbortController(), settled: false };
+    this.requests.set(tile, request);
+    this.activeRequests.add(request);
+    const finish = (error: Error | null) => {
+      if (request.settled) return;
+      request.settled = true;
+      this.activeRequests.delete(request);
+      done(error || undefined, tile);
+    };
+    const query = this.bands ? `?bands=${encodeURIComponent(this.bands)}` : "";
+    fetch(`${API_BASE}/api/v1/layers/${this.layerId}/tiles/${coords.z}/${coords.x}/${coords.y}.png${query}`, {
+      headers: { Authorization: `Bearer ${this.token}` },
+      signal: request.controller.signal,
+    }).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.blob();
+    }).then((blob) => {
+      if (request.controller.signal.aborted) return;
+      request.objectUrl = URL.createObjectURL(blob);
+      tile.onload = () => {
+        this.releaseObjectUrl(request);
+        finish(null);
+      };
+      tile.onerror = () => {
+        this.releaseObjectUrl(request);
+        finish(new Error("No se pudo cargar una tesela raster."));
+      };
+      tile.src = request.objectUrl;
+    }).catch((error: unknown) => {
+      if (request.controller.signal.aborted) return;
+      finish(error instanceof Error ? error : new Error("No se pudo cargar una tesela raster."));
+    });
+    return tile;
+  }
+
+  onRemove(map: L.Map): this {
+    this.activeRequests.forEach((request) => {
+      request.controller.abort();
+      this.releaseObjectUrl(request);
+    });
+    this.activeRequests.clear();
+    return super.onRemove(map);
+  }
+
+  private cancelTile(tile: HTMLElement) {
+    const request = this.requests.get(tile);
+    if (!request) return;
+    request.controller.abort();
+    this.releaseObjectUrl(request);
+    this.activeRequests.delete(request);
+  }
+
+  private releaseObjectUrl(request: RasterTileRequest) {
+    if (!request.objectUrl) return;
+    URL.revokeObjectURL(request.objectUrl);
+    request.objectUrl = undefined;
+  }
+}
+
+function AuthenticatedRasterTileOverlay({ layerId, token, bands, bounds, paneName, opacity, minZoom, onTileError }: {
+  layerId: number;
+  token: string;
+  bands: number[];
+  bounds: LatLngBoundsExpression;
+  paneName: string;
+  opacity: number;
+  minZoom: number;
+  onTileError: () => void;
+}) {
+  const map = useMap();
+  const onTileErrorRef = useRef(onTileError);
+  useEffect(() => { onTileErrorRef.current = onTileError; }, [onTileError]);
+  const bandSelection = (bands.length === 3 ? bands : [bands[0] || 1, bands[0] || 1, bands[0] || 1]).join(",");
+  const boundsKey = JSON.stringify(bounds);
+  useEffect(() => {
+    const tiles = new AuthenticatedRasterGridLayer(layerId, token, bandSelection, {
+      pane: paneName,
+      bounds: JSON.parse(boundsKey) as LatLngBoundsExpression,
+      opacity,
+      tileSize: 256,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 1,
+      noWrap: true,
+      minZoom,
+      maxZoom: 20,
+    });
+    let reportedError = false;
+    const reportError = () => {
+      if (reportedError) return;
+      reportedError = true;
+      onTileErrorRef.current();
+    };
+    tiles.on("tileerror", reportError);
+    tiles.addTo(map);
+    return () => { tiles.off("tileerror", reportError); tiles.remove(); };
+  }, [map, layerId, token, bandSelection, boundsKey, paneName, opacity, minZoom]);
+  return null;
+}
+
+function AuthenticatedVectorOverviewOverlay({ layerId, checksum, token, color, bounds, paneName, opacity, field, filterValues, categoryField, categoryColors, onStatus, onReady }: {
+  layerId: number;
+  checksum: string;
+  token: string;
+  color: string;
+  bounds: LatLngBoundsExpression | null;
+  paneName: string;
+  opacity: number;
+  field: string;
+  filterValues: string[] | null;
+  categoryField: string;
+  categoryColors: string[];
+  onStatus: (layerId: number, message: string) => void;
+  onReady: (ready: boolean) => void;
+}) {
+  const map = useMap();
+  const onStatusRef = useRef(onStatus);
+  useEffect(() => { onStatusRef.current = onStatus; }, [onStatus]);
+  const onReadyRef = useRef(onReady);
+  useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
+  const boundsKey = bounds ? JSON.stringify(bounds) : "";
+  const filterKey = filterValues === null ? "all" : JSON.stringify(filterValues);
+  const categoryKey = categoryColors.join(",");
+  useEffect(() => {
+    const controller = new AbortController();
+    onReadyRef.current(false);
+    let image: L.ImageOverlay | null = null;
+    let objectUrl: string | null = null;
+    const waitForRetry = () => new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, 1_500);
+      controller.signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
+    });
+    const load = async () => {
+      try {
+        const query = new URLSearchParams({ color });
+        if (categoryField && categoryColors.length) {
+          query.set("category_field", categoryField);
+          query.set("category_colors", JSON.stringify(Object.fromEntries(categoryColors.map((value, index) => [String(index), value]))));
+        }
+        if (filterValues !== null) {
+          query.set("field", field);
+          query.set("filter_values", JSON.stringify(filterValues));
+        }
+        let response: Response;
+        for (;;) {
+          response = await fetch(`${API_BASE}/api/v1/layers/${layerId}/overview.png?${query}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (response.status !== 202) break;
+          const info = await response.json();
+          if (controller.signal.aborted) return;
+          onStatusRef.current(layerId, typeof info.message === "string" ? info.message : "Preparando la cobertura completa de la capa…");
+          await waitForRetry();
+          if (controller.signal.aborted) return;
+        }
+        if (!response.ok) {
+          let message = "No se pudo preparar la vista general completa.";
+          try { const payload = await response.json(); if (typeof payload.detail === "string") message = payload.detail; } catch { /* keep a safe fallback */ }
+          throw new Error(message);
+        }
+        const headerBounds = response.headers.get("X-GeoCrop-Bounds")?.split(",").map(Number);
+        const imageBounds = headerBounds?.length === 4 && headerBounds.every(Number.isFinite)
+          ? [[headerBounds[1], headerBounds[0]], [headerBounds[3], headerBounds[2]]] as LatLngBoundsExpression
+          : boundsKey ? JSON.parse(boundsKey) as LatLngBoundsExpression : null;
+        if (!imageBounds) throw new Error("El servidor no devolvió la extensión espacial de la capa.");
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        image = L.imageOverlay(objectUrl, imageBounds, { pane: paneName, opacity, interactive: false });
+        image.once("error", () => {
+          onReadyRef.current(false);
+          if (!controller.signal.aborted) onStatusRef.current(layerId, "No se pudo dibujar la cobertura general de la capa.");
+        });
+        image.once("load", () => onReadyRef.current(true));
+        image.addTo(map);
+        onStatusRef.current(layerId, filterValues === null
+          ? categoryColors.length
+            ? `Cobertura completa de la capa · ${categoryColors.length} clases en color; el detalle vectorial se actualiza con el zoom.`
+            : "Cobertura completa de la capa; el detalle vectorial se actualiza con el zoom."
+          : categoryColors.length
+            ? `Cobertura completa de la capa filtrada · ${categoryColors.length} clases en color.`
+            : "Cobertura completa de la capa para el filtro aplicado.");
+      } catch (error) {
+        if (!controller.signal.aborted) onStatusRef.current(layerId, error instanceof Error ? error.message : "No se pudo preparar la vista general completa.");
+      }
+    };
+    void load();
+    return () => {
+      controller.abort();
+      image?.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [map, layerId, checksum, token, color, boundsKey, paneName, opacity, field, filterKey, categoryField, categoryKey]);
+  return null;
+}
+
 function MapLayerPanel({ layers, activeLayerIds, selectedLayerId, selectedForRemovalIds, selectionMode, project, uploadBusy, removingLayerId, onUpload, onCreateProject, onSelect, onToggle, onRemove, onMove, onMoveTo, onToggleSelectionMode, onToggleSelected, onSelectVisible, onClearSelection, onRemoveSelected }: {
   layers: Layer[];
   activeLayerIds: number[];
@@ -1017,13 +1339,15 @@ function sameFeatureValues(left: string[] | null, right: string[] | null): boole
   return left.every((value) => rightSet.has(value));
 }
 
-function VectorAttributeExplorer({ layer, data, appliedView, onApply }: {
+function VectorAttributeExplorer({ layer, data, appliedView, overviewMessage, dataPartial, onApply }: {
   layer: Layer;
   data: unknown;
   appliedView?: VectorLayerView;
+  overviewMessage?: string;
+  dataPartial?: boolean;
   onApply: (view: Pick<VectorLayerView, "labelField" | "filterValues">) => void;
 }) {
-  const analysis = useMemo(() => analyzeFeatureProperties(data, layer.metadata.properties), [data, layer.metadata.properties]);
+  const analysis = useMemo(() => completeMulticlassFields(analyzeFeatureProperties(data, layer.metadata.properties), layer), [data, layer.metadata.properties, layer.metadata.classes, layer.metadata.classification_mode, layer.metadata.kind]);
   const defaultField = defaultFeatureLabelField(analysis);
   const [draftField, setDraftField] = useState(defaultField);
   const [draftValues, setDraftValues] = useState<string[] | null>(null);
@@ -1058,15 +1382,16 @@ function VectorAttributeExplorer({ layer, data, appliedView, onApply }: {
   }
 
   if (data === undefined || data === null) {
-    return <section className="vector-attribute-explorer" aria-label="Explorar etiquetas de la capa"><strong>Etiquetas y filtros</strong><p role="status">Cargando atributos de la capa…</p></section>;
+    return <section className="vector-attribute-explorer" aria-label="Explorar etiquetas de la capa"><strong>Etiquetas y filtros</strong><p role="status">{overviewMessage || "Cargando atributos de la capa…"}</p></section>;
   }
   if (!analysis.propertyNames.length) {
     return <section className="vector-attribute-explorer" aria-label="Explorar etiquetas de la capa"><strong>Etiquetas y filtros</strong><p>Esta capa no contiene atributos para mostrar o filtrar.</p></section>;
   }
 
   return <section className="vector-attribute-explorer" aria-label="Explorar etiquetas de la capa">
-    <div className="vector-attribute-heading"><strong>Etiquetas y filtros</strong><span>{appliedFeatureCount.toLocaleString("es-CL")} de {analysis.featureCount.toLocaleString("es-CL")} geometrías visibles</span></div>
-    {isLargePredictionVector(layer) && <p className="vector-attribute-hint">Las etiquetas y cantidades corresponden al área visible del mapa. Al moverlo pueden cambiar.</p>}
+    <div className="vector-attribute-heading"><strong>Etiquetas y filtros</strong><span>{dataPartial ? `${analysis.featureCount.toLocaleString("es-CL")} geometrías muestreadas` : `${appliedFeatureCount.toLocaleString("es-CL")} de ${analysis.featureCount.toLocaleString("es-CL")} geometrías visibles`}</span></div>
+    {isViewportVector(layer) && <p className="vector-attribute-hint">Las etiquetas y cantidades corresponden al área visible del mapa. Al moverlo pueden cambiar.</p>}
+    {dataPartial && <p className="vector-attribute-hint" role="status">Para mantener la fluidez, las opciones y cantidades se calculan con una muestra de esta vista. El filtro se aplica a la cobertura completa; acerca o desplaza el mapa para consultar otros valores.</p>}
     <label className="vector-field-label" htmlFor={`vector-field-${layer.id}`}>Campo de etiqueta en el mapa
       <select id={`vector-field-${layer.id}`} value={selectedField?.name || ""} onChange={(event) => { setDraftField(event.target.value); setDraftValues(null); setValueSearch(""); }}>
         {analysis.fields.map((field) => <option key={field.name} value={field.name}>{field.name}{field.distinctCount > 0 ? ` · ${field.distinctCount > MAX_FILTER_CATEGORIES ? `${MAX_FILTER_CATEGORIES}+` : field.distinctCount} valores` : ""}</option>)}
@@ -1092,7 +1417,7 @@ function VectorAttributeExplorer({ layer, data, appliedView, onApply }: {
   </section>;
 }
 
-function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChange, previewBands, previewBusy, onPreviewBandsChange, onApplyPreviewBands, geojsonData, vectorView, onApplyVectorView }: {
+function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChange, previewBands, previewBusy, onPreviewBandsChange, onApplyPreviewBands, highResolutionEnabled, onToggleHighResolution, geojsonData, vectorView, overviewMessage, dataPartial, onApplyVectorView }: {
   layer: Layer;
   onClose: () => void;
   onRename: (layer: Layer) => void;
@@ -1102,8 +1427,12 @@ function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChan
   previewBusy: boolean;
   onPreviewBandsChange: (bands: number[]) => void;
   onApplyPreviewBands: (layer: Layer, bands: number[]) => void;
+  highResolutionEnabled: boolean;
+  onToggleHighResolution: (layer: Layer) => void;
   geojsonData: unknown;
   vectorView?: VectorLayerView;
+  overviewMessage?: string;
+  dataPartial?: boolean;
   onApplyVectorView: (layerId: number, view: Pick<VectorLayerView, "labelField" | "filterValues">) => void;
 }) {
   const [draftLayerColor, setDraftLayerColor] = useState(layerColor);
@@ -1157,8 +1486,9 @@ function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChan
       <dl className="inspector-metadata"><dt>Formato</dt><dd>{isRaster ? "GeoTIFF" : "GeoJSON"}</dd><dt>Tamaño</dt><dd>{(layer.size_bytes / 1024 / 1024).toFixed(2)} MB</dd><dt>CRS</dt><dd>{String(layer.metadata.crs || "No declarado")}</dd><dt>{isRaster ? "Bandas" : "Geometrías"}</dt><dd>{String(layer.metadata.count ?? layer.metadata.feature_count ?? "—")}</dd></dl>
       {tileCount !== null && <div className="mosaic-coverage" role="note"><strong>Mosaico GeoTIFF · {tileCount} {tileCount === 1 ? "tesela" : "teselas"}</strong><span>Cobertura completa de las teselas incluidas en el ZIP. Para cubrir toda la zona exportada por GEE, incluye todos los archivos de esa exportación.</span></div>}
       {isIsolatedGeeTile(layer) && <div className="prediction-tile-warning" role="note"><strong>GeoTIFF aislado · cobertura parcial</strong><span>Esta tesela de GEE cubre solo una parte de la exportación. Sube todas las teselas juntas como mosaico ZIP para cubrir la zona completa.</span></div>}
+      {isRaster && <div className="raster-resolution-control"><div><strong>Resolución del mapa</strong><span>Las teselas se leen bajo demanda al acercar, hasta la resolución original. No se descarga la imagen completa al navegador.</span></div><button type="button" className={highResolutionEnabled ? "primary-button compact-button" : "secondary-button compact"} aria-pressed={highResolutionEnabled} onClick={() => onToggleHighResolution(layer)}>{highResolutionEnabled ? "Volver a vista previa" : "Ver alta resolución"}</button></div>}
       {classes.length > 0 && <section className="class-legend" aria-label="Leyenda de clases"><strong>Clases</strong>{classes.map((label, id) => { const area = Array.isArray(layer.metadata.class_areas) ? layer.metadata.class_areas.map(recordValue).find((item) => Number(item.class_id) === id) : undefined; return <div key={id}><i aria-hidden="true" style={{ backgroundColor: classColor(id) }} /><span>{id} · {label}{area && typeof area.area_ha === "number" ? ` · ${area.area_is_approximate ? "≈ " : ""}${numberFormat.format(area.area_ha)} ha` : ""}</span></div>; })}</section>}
-      {!isRaster && <VectorAttributeExplorer layer={layer} data={geojsonData} appliedView={vectorView} onApply={(view) => onApplyVectorView(layer.id, view)} />}
+      {!isRaster && <VectorAttributeExplorer layer={layer} data={geojsonData} appliedView={vectorView} overviewMessage={overviewMessage} dataPartial={dataPartial} onApply={(view) => onApplyVectorView(layer.id, view)} />}
       {!isRaster && !isMulticlass && <div className="vector-color-control"><label htmlFor={`layer-color-${layer.id}`}>Color de la capa</label><div className="vector-color-actions"><input id={`layer-color-${layer.id}`} type="color" value={draftLayerColor} onChange={(event) => setDraftLayerColor(event.target.value)} /><button type="button" className="secondary-button compact vector-color-apply" onClick={() => onLayerColorChange(draftLayerColor)} disabled={!hasPendingLayerColor}>Aplicar</button></div><span>Elige el color y aplícalo al mapa. Así el selector no recalcula las geometrías mientras lo mueves.</span></div>}
       {isPredictionProduct && !isMulticlass && <section className="prediction-surface" aria-label="Superficie detectada en la predicción">
         <div className="prediction-surface-heading"><span>Superficie detectada</span><strong>{detectedAreaHa === null ? "No disponible" : `${areaIsApproximate ? "≈ " : ""}${numberFormat.format(detectedAreaHa)} ha`}</strong></div>
@@ -1207,12 +1537,14 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const visibilityHydratedProjectRef = useRef<number | null>(null);
   const [geojson, setGeojson] = useState<Record<number, unknown>>({});
   const [mapViewport, setMapViewport] = useState("");
-  const [viewportGeojson, setViewportGeojson] = useState<Record<number, { bounds: string; data: unknown }>>({});
+  const [viewportGeojson, setViewportGeojson] = useState<Record<number, { bounds: string; data: unknown; partial: boolean }>>({});
   const [viewportMessages, setViewportMessages] = useState<Record<number, string>>({});
   const layerLoadEpoch = useRef(0);
   const pendingVectorLoads = useRef(new Map<number, Promise<void>>());
   const [vectorLayerViews, setVectorLayerViews] = useState<Record<number, VectorLayerView>>({});
   const [rasterPreviews, setRasterPreviews] = useState<Record<number, string>>({});
+  const [highResolutionLayerIds, setHighResolutionLayerIds] = useState<number[]>([]);
+  const [rasterAppliedBands, setRasterAppliedBands] = useState<Record<number, number[]>>({});
   const [previewBandSelections, setPreviewBandSelections] = useState<Record<number, number[]>>({});
   const [previewBusyLayerId, setPreviewBusyLayerId] = useState<number | null>(null);
   const [layerDeleteTarget, setLayerDeleteTarget] = useState<Layer[] | null>(null);
@@ -1449,6 +1781,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setViewportGeojson({});
     setViewportMessages({});
     setVectorLayerViews({});
+    setHighResolutionLayerIds([]);
+    setRasterAppliedBands({});
     setRasterPreviews((current) => {
       Object.values(current).forEach((url) => URL.revokeObjectURL(url));
       return {};
@@ -2351,6 +2685,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setActiveLayerIds((items) => items.filter((id) => !outputIds.has(id)));
       setGeojson((items) => { const next = { ...items }; outputIds.forEach((id) => delete next[id]); return next; });
       setRasterPreviews((items) => { const next = { ...items }; outputIds.forEach((id) => { if (next[id]) URL.revokeObjectURL(next[id]); delete next[id]; }); return next; });
+      setHighResolutionLayerIds((items) => items.filter((id) => !outputIds.has(id)));
+      setRasterAppliedBands((items) => { const next = { ...items }; outputIds.forEach((id) => delete next[id]); return next; });
       if (selectedLayerId !== null && outputIds.has(selectedLayerId)) setSelectedLayerId(null);
       if (evaluationPredictionId === target.id) setEvaluationPredictionId("");
       if (activePredictionId === target.id) setActivePredictionId(null);
@@ -2453,7 +2789,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }
 
   async function loadVector(layer: Layer) {
-    if (isLargePredictionVector(layer)) return;
+    if (isViewportVector(layer)) return;
     if (geojson[layer.id]) return;
     const pending = pendingVectorLoads.current.get(layer.id);
     if (pending) return pending;
@@ -2496,6 +2832,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     try {
       await loadRasterPreview(layer, bands, true);
       setPreviewBandSelections((current) => ({ ...current, [layer.id]: bands }));
+      setRasterAppliedBands((current) => ({ ...current, [layer.id]: bands }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo actualizar la composición RGB");
     } finally {
@@ -2557,6 +2894,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       setActiveLayerIds((current) => current.filter((id) => !targetIds.includes(id)));
       setGeojson((current) => { const next = { ...current }; targetIds.forEach((id) => delete next[id]); return next; });
       setRasterPreviews((current) => { const next = { ...current }; targetIds.forEach((id) => delete next[id]); return next; });
+      setHighResolutionLayerIds((current) => current.filter((id) => !targetIds.includes(id)));
+      setRasterAppliedBands((current) => { const next = { ...current }; targetIds.forEach((id) => delete next[id]); return next; });
       setPreviewBandSelections((current) => { const next = { ...current }; targetIds.forEach((id) => delete next[id]); return next; });
       if (selectedLayerId !== null && targetIds.includes(selectedLayerId)) setSelectedLayerId(null);
       if (predictionLayerId !== null && targetIds.includes(predictionLayerId)) setPredictionLayerId(null);
@@ -2629,6 +2968,10 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   function toggleLayer(layer: Layer) {
     const isActive = activeLayerIds.includes(layer.id);
     setActiveLayerIds((current) => isActive ? current.filter((id) => id !== layer.id) : [...current, layer.id]);
+    if (!isActive) {
+      const bounds = getLayerBounds(layer);
+      if (bounds) setFitBounds(bounds);
+    }
     if (!isActive && layer.layer_type === "vector") loadVector(layer).catch((err) => setError(err.message));
     if (!isActive && layer.layer_type === "raster") loadRasterPreview(layer).catch((err) => setError(err.message));
   }
@@ -2675,16 +3018,31 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const handleMapFeatureSelect = useCallback((layer: Layer, feature: unknown) => {
     setSelectedMapFeature({ layer, feature });
   }, []);
+  const handleRasterTileError = useCallback(() => {
+    setError("No se pudo cargar una tesela de alta resolución; se mantiene la vista previa del GeoTIFF.");
+  }, []);
+  const handleVectorOverviewStatus = useCallback((layerId: number, message: string) => {
+    setViewportMessages((current) => ({ ...current, [layerId]: message }));
+  }, []);
 
   function selectLayer(layer: Layer) {
     setSelectedLayerId(layer.id);
     const bounds = getLayerBounds(layer);
     if (bounds) setFitBounds(bounds);
-    if (layer.layer_type === "vector" && !geojson[layer.id]) loadVector(layer).catch((err) => setError(err.message));
+    if (layer.layer_type === "vector" && !isViewportVector(layer) && !geojson[layer.id]) loadVector(layer).catch((err) => setError(err.message));
     if (layer.layer_type === "raster" && !isDerivedPredictionRaster(layer)) setPredictionLayerId(layer.id);
   }
 
   const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) || null;
+  const selectedLayerOverviewMessage = selectedLayer ? viewportMessages[selectedLayer.id] : undefined;
+  const selectedViewportEntry = selectedLayer && isViewportVector(selectedLayer) ? viewportGeojson[selectedLayer.id] : undefined;
+  const selectedViewportEntryMatches = selectedViewportEntry?.bounds === mapViewport;
+  const selectedLayerGeojson = selectedLayer?.layer_type === "vector"
+    ? isViewportVector(selectedLayer)
+      ? selectedViewportEntryMatches ? selectedViewportEntry.data : undefined
+      : geojson[selectedLayer.id]
+    : undefined;
+  const selectedLayerDataPartial = Boolean(selectedViewportEntryMatches && selectedViewportEntry?.partial);
   const orderedLayers = useMemo(() => {
     const rank = new Map(layerOrderIds.map((id, index) => [id, index]));
     const sourceRank = new Map(layers.map((layer, index) => [layer.id, index]));
@@ -2697,20 +3055,30 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       return firstRank - secondRank;
     });
   }, [layers, layerOrderIds]);
+  const layerPanes = useMemo(() => renderPaneAssignments(orderedLayers), [orderedLayers]);
   const activeLayers = useMemo(() => orderedLayers.filter((layer) => activeLayerIds.includes(layer.id)), [orderedLayers, activeLayerIds]);
-  const viewportLayers = useMemo(() => activeLayers.filter(isLargePredictionVector), [activeLayers]);
+  const viewportLayers = useMemo(() => {
+    const layersToLoad = activeLayers.filter(isViewportVector);
+    if (selectedLayer && isViewportVector(selectedLayer) && !layersToLoad.some((layer) => layer.id === selectedLayer.id)) {
+      layersToLoad.push(selectedLayer);
+    }
+    return layersToLoad;
+  }, [activeLayers, selectedLayer]);
   const viewportLayerKey = viewportLayers.map((layer) => `${layer.id}:${layer.checksum_sha256}`).join("|");
   useEffect(() => {
     if (!mapViewport || !viewportLayerKey) { setViewportGeojson({}); setViewportMessages({}); return; }
     const controller = new AbortController();
-    setViewportGeojson({});
     setViewportMessages(Object.fromEntries(viewportLayers.map((layer) => [layer.id, "Cargando geometrías del área visible…"])));
     const timer = window.setTimeout(() => {
-      viewportLayers.forEach(async (layer) => {
+      let nextLayerIndex = 0;
+      const featureBudgetPerLayer = Math.min(2_000, Math.max(1, Math.floor(4_000 / viewportLayers.length)));
+      const byteBudgetPerLayer = Math.max(32 * 1024, Math.min(2 * 1024 * 1024, Math.floor((4 * 1024 * 1024) / viewportLayers.length)));
+      const loadViewportLayer = async (layer: Layer) => {
         try {
           let response: Response;
           for (;;) {
-            response = await fetch(`${API_BASE}/api/v1/layers/${layer.id}/viewport?bbox=${encodeURIComponent(mapViewport)}`, { headers: { Authorization: `Bearer ${auth.token}` }, signal: controller.signal });
+            const query = new URLSearchParams({ bbox: mapViewport, limit: String(featureBudgetPerLayer), max_bytes: String(byteBudgetPerLayer) });
+            response = await fetch(`${API_BASE}/api/v1/layers/${layer.id}/viewport?${query}`, { headers: { Authorization: `Bearer ${auth.token}` }, signal: controller.signal });
             if (response.status !== 202) break;
             const info = await response.json();
             if (controller.signal.aborted) return;
@@ -2719,18 +3087,49 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             if (controller.signal.aborted) return;
           }
           if (!response.ok) {
+            if (controller.signal.aborted) return;
             let message = "No se pudo cargar el área visible.";
             try { const payload = await response.json(); if (typeof payload.detail === "string") message = payload.detail; } catch { /* retain a short fallback */ }
+            if (response.status === 413) {
+              setViewportGeojson((current) => {
+                if (!(layer.id in current)) return current;
+                const next = { ...current };
+                delete next[layer.id];
+                return next;
+              });
+              if (!controller.signal.aborted) setViewportMessages((current) => ({
+                ...current,
+                [layer.id]: "La cobertura completa permanece visible; acerca para consultar límites, etiquetas y atributos con detalle.",
+              }));
+              return;
+            }
             throw new Error(message);
           }
           const data = await response.json();
           if (controller.signal.aborted) return;
-          setViewportGeojson((current) => ({ ...current, [layer.id]: { bounds: mapViewport, data } }));
-          setViewportMessages((current) => ({ ...current, [layer.id]: "" }));
+          const isPartial = response.headers.get("X-GeoCrop-Partial") === "true";
+          const renderedCount = Number(response.headers.get("X-GeoCrop-Rendered-Features") || 0);
+          setViewportGeojson((current) => ({ ...current, [layer.id]: { bounds: mapViewport, data, partial: isPartial } }));
+          setViewportMessages((current) => ({
+            ...current,
+            [layer.id]: isPartial
+            ? "Cobertura completa visible. Acerca o desplaza el mapa para consultar límites y etiquetas con detalle."
+              : renderedCount > 1_000
+                ? `Vista optimizada: ${renderedCount.toLocaleString("es-CL")} geometrías. Acerca para activar etiquetas y selección.`
+                : "",
+          }));
         } catch (err) {
           if (!controller.signal.aborted) setViewportMessages((current) => ({ ...current, [layer.id]: err instanceof Error ? err.message : "No se pudo cargar el área visible." }));
         }
-      });
+      };
+      const worker = async () => {
+        while (!controller.signal.aborted) {
+          const index = nextLayerIndex++;
+          if (index >= viewportLayers.length) return;
+          await loadViewportLayer(viewportLayers[index]);
+        }
+      };
+      void Promise.all(Array.from({ length: Math.min(3, viewportLayers.length) }, () => worker()));
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [mapViewport, viewportLayerKey, auth.token]);
@@ -3154,19 +3553,33 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           <input ref={mosaicInputRef} className="file-input" type="file" accept=".zip,application/zip,application/x-zip-compressed" aria-label="ZIP de mosaico GeoTIFF" onChange={handleMosaicUpload} disabled={uploadBusy} />
           <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} wheelPxPerZoomLevel={120} zoomSnap={0.25} zoomDelta={1} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><ViewportObserver onChange={setMapViewport} /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
             const layerIndex = orderedLayers.findIndex((item) => item.id === layer.id);
+            const viewportEntry = isViewportVector(layer) ? viewportGeojson[layer.id] : undefined;
+            const viewportEntryMatches = viewportEntry?.bounds === mapViewport;
+            const completeViewportData = viewportEntryMatches && !viewportEntry?.partial ? viewportEntry.data : undefined;
+            const layerData = layer.layer_type === "vector" ? (isViewportVector(layer) ? completeViewportData : geojson[layer.id]) : undefined;
+            const featureCount = layerData && typeof layerData === "object" && "features" in layerData && Array.isArray((layerData as { features?: unknown }).features)
+              ? (layerData as { features: unknown[] }).features.length
+              : 0;
+            const vectorInteractionsEnabled = featureCount > 0 && featureCount <= 2_000;
+            const renderPane = layerPanes.get(layer.id);
             return <MapLayerRenderer
               key={layerPaneName(layer.id)}
               layer={layer}
-              paneName={layerPaneName(layer.id)}
-              paneZIndex={450 + orderedLayers.length - layerIndex}
+              paneName={renderPane?.name || layerPaneName(layer.id)}
+              paneZIndex={renderPane?.zIndex || 450 + 2 * (orderedLayers.length - layerIndex)}
               color={layerColorOverrides[layer.id] || defaultVectorColor(layer)}
-              data={layer.layer_type === "vector" ? isLargePredictionVector(layer) ? viewportGeojson[layer.id]?.data : geojson[layer.id] : undefined}
-              dataRevision={isLargePredictionVector(layer) ? viewportGeojson[layer.id]?.bounds : undefined}
+              data={layerData}
+              dataRevision={isViewportVector(layer) ? viewportGeojson[layer.id]?.bounds : undefined}
               previewUrl={layer.layer_type === "raster" ? rasterPreviews[layer.id] : undefined}
-              inspectFeatures={selectedLayerId === layer.id}
-              selectionEnabled={activeMapTool === "select" && aoiDrawMode === "idle" && layer.layer_type === "vector"}
+              inspectFeatures={selectedLayerId === layer.id && vectorInteractionsEnabled}
+              selectionEnabled={activeMapTool === "select" && aoiDrawMode === "idle" && layer.layer_type === "vector" && vectorInteractionsEnabled}
               onFeatureSelect={handleMapFeatureSelect}
               featureView={vectorLayerViews[layer.id]}
+              highResolutionEnabled={highResolutionLayerIds.includes(layer.id)}
+              authToken={auth.token}
+              previewBands={rasterAppliedBands[layer.id] || defaultPreviewBandIndexes(layer)}
+              onRasterTileError={handleRasterTileError}
+              onOverviewStatus={handleVectorOverviewStatus}
             />;
           })}{selectedMapFeature && aoiDrawMode === "idle" && <Pane name="tool-selection-highlight" style={{ zIndex: 840 }}><GeoJSON data={selectedMapFeature.feature as any} interactive={false} style={{ color: "#ecfaff", weight: 4, opacity: 1, fillColor: "#16d9ed", fillOpacity: 0.24 }} /></Pane>}{measurementPoints.length > 0 && aoiDrawMode === "idle" && <Pane name="tool-measurement" style={{ zIndex: 850 }}>
             {measurementPoints.length >= 2 && <Polyline positions={measurementPoints} interactive={false} pathOptions={{ color: "#ffe66d", weight: 3, dashArray: "7 5" }} />}
@@ -3198,7 +3611,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             {aoiDrawMode === "idle" && selectedLayer && <LayerInspector key={selectedLayer.id} layer={selectedLayer} onClose={() => setSelectedLayerId(null)} onRename={openLayerRename} layerColor={layerColorOverrides[selectedLayer.id] || defaultVectorColor(selectedLayer)} onLayerColorChange={(color) => {
               setLayerColorOverrides((current) => ({ ...current, [selectedLayer.id]: color }));
               if (project) saveLayerColor(auth.user.id, project.id, selectedLayer.id, color);
-            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} geojsonData={isLargePredictionVector(selectedLayer) ? viewportGeojson[selectedLayer.id]?.data : geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
+            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} highResolutionEnabled={highResolutionLayerIds.includes(selectedLayer.id)} onToggleHighResolution={(layer) => setHighResolutionLayerIds((current) => current.includes(layer.id) ? current.filter((id) => id !== layer.id) : [...current, layer.id])} geojsonData={selectedLayerGeojson} vectorView={vectorLayerViews[selectedLayer.id]} overviewMessage={selectedLayerOverviewMessage} dataPartial={selectedLayerDataPartial} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
           </div>
           {error && <div className="toast-error" role="alert"><span>{error}</span><button type="button" aria-label="Cerrar aviso" onClick={() => setError("")}><X size={15} /></button></div>}
           {successToast && !error && <div key={successToast.id} className="toast-success" role="status" aria-live="polite" aria-atomic="true"><span aria-hidden="true">✓</span><div><strong>GeoTIFF listo para predecir</strong><span>{successToast.message}</span></div></div>}

@@ -1,20 +1,22 @@
 # GeoCropAI — contexto vivo
 
 > Nota de continuidad para retomar el proyecto con el mínimo contexto
-> necesario. Actualizada: 2026-11-25.
+> necesario. Actualizada: 2026-11-26.
 
-## Continuidad vigente — 2026-11-25
+## Continuidad vigente — 2026-11-26
 
-- El visor consulta por extensión las predicciones vectoriales grandes usando
-  una caché espacial derivada. Si la vista supera el límite solicita acercar;
-  el inspector muestra etiquetas de esa vista. TESSERA usa menos memoria para
-  duplicados y los logs registran tiempos por operación. El plan y las medidas
-  están en `docs/quality/PERFORMANCE_PLAN_2026-11-25.md` y la revisión asociada.
+- Las capas vectoriales grandes muestran una cobertura general transparente
+  derivada y cacheada, junto con geometrías detalladas consultadas por ventana.
+  Se conserva la distribución completa al alejar y el detalle para inspección
+  y selección al acercar. Los filtros de etiqueta/clase afectan la cobertura
+  completa; las clases multiclase se completan desde los metadatos aunque no
+  estén presentes en la muestra de la ventana. Las capas medianas siguen como
+  vectores. Los GeoTIFF se sirven con teselas XYZ leídas por ventanas.
 
-- Las capas GeoJSON se transfieren comprimidas y las predicciones nuevas con
-  polígonos muy numerosos presentan primero el raster; la capa vectorial se
-  puede activar en Capas. La revisión de rendimiento conserva la medición y la
-  prueba exploratoria de índice espacial.
+- GeoJSON se comprime en tránsito. Algunas predicciones recién creadas dejan
+  inicialmente oculta la capa de polígonos para que el usuario decida activarla;
+  cuando se activa, el resumen rasterizado conserva la extensión completa y el
+  detalle vectorial se consulta por ventana.
 
 - Los datasets se pueden renombrar desde entrenamiento sin modificar CSV ni
   modelos. El visor conserva las capas activas en este navegador por usuario y
@@ -25,10 +27,10 @@
   multiclase usa `especie_original`; `clase` permanece como indicador binario
   CEREZO=1/resto=0. Para predecir, se prepara un TIFF desde el stack Sentinel
   de 60 bandas con el modelo elegido y luego se ejecuta la predicción.
-- [[../../docs/quality/PERFORMANCE_REVIEW_2026-11-25.md|Rendimiento]]: se
-  estabilizó el render de capas, se evitan descargas duplicadas y se libera
-  la caché entre proyectos. La prioridad pendiente es cargar geometrías por
-  extensión visible; no existe una medición de aceleración con navegador.
+- [[../../docs/quality/PERFORMANCE_REVIEW_2026-11-25.md|Rendimiento]]: registra
+  límites, cachés, mediciones y verificación del visor. La experiencia fue
+  confirmada en el navegador del usuario; las pruebas de carga con 1, 9 y 25
+  capas simultáneas y la comparación de memoria/latencia siguen pendientes.
 - Los entrenamientos activos muestran **Cancelar**. El ajuste del modelo se
   ejecuta en un proceso hijo que la API puede detener; un trabajo cancelado
   termina como `cancelled` y no deja un checkpoint publicable.
@@ -36,6 +38,14 @@
   para otros equipos o computadores es `docs/CONTEXT_GRAPH.md`. Esta nota
   se versiona; el grafo y las notas generadas de la bóveda permanecen fuera
   de Git.
+- Graphify se regeneró el 2026-11-26 (5.587 nodos, 13.690 relaciones y 212
+  comunidades); fue una extracción estructural local, sin reindexar la bóveda.
+
+- El inspector permite filtrar por etiquetas/clases en capas vectoriales
+  grandes sin activar primero la capa. La muestra visible sirve para explorar
+  atributos y conteos; las opciones de clase provienen de metadatos completos.
+  El changelog y el estado integral están en `docs/CHANGELOG.md` y
+  `docs/PROJECT_STATUS.md`.
 
 ## Regla de trabajo
 

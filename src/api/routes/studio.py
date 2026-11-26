@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -108,6 +109,8 @@ from src.api.v1_schemas import (
 )
 from src.data import gee_oauth, gee_studio
 from src.data.raster_mosaic import build_raster_mosaic
+from src.api.raster_tiles import RasterTileError, RasterTileService
+from src.api import vector_overview, vector_viewport
 
 router = APIRouter(prefix="/api/v1", tags=["GeoCrop Studio"])
 logger = logging.getLogger(__name__)
@@ -117,6 +120,12 @@ _viewport_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="viewp
 _viewport_lock = threading.Lock()
 _viewport_pending: set[str] = set()
 _viewport_errors: dict[str, tuple[float, str]] = {}
+_vector_overview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vector-overview")
+_vector_overview_lock = threading.Lock()
+_vector_overview_pending: set[str] = set()
+_vector_overview_errors: dict[str, tuple[float, str]] = {}
+_raster_tile_service: RasterTileService | None = None
+_raster_tile_service_lock = threading.Lock()
 MAX_LAYER_BYTES = int(os.environ.get("GEOCROPAI_MAX_LAYER_BYTES", str(300 * 1024 * 1024)))
 MAX_RASTER_UPLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_RASTER_UPLOAD_BYTES", str(3 * 1024 * 1024 * 1024)))
 MAX_MOSAIC_UPLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_MOSAIC_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
@@ -4835,6 +4844,15 @@ def _layer_for_user(db: Session, layer_id: int, user: StudioUser) -> StudioLayer
     return layer
 
 
+def _get_raster_tile_service() -> RasterTileService:
+    global _raster_tile_service
+    if _raster_tile_service is None:
+        with _raster_tile_service_lock:
+            if _raster_tile_service is None:
+                _raster_tile_service = RasterTileService(DATA_ROOT / "raster_tile_cache")
+    return _raster_tile_service
+
+
 def _delete_layers_for_user(db: Session, layer_ids: list[int], user: StudioUser) -> list[int]:
     unique_ids = list(dict.fromkeys(layer_ids))
     layers = (
@@ -5559,7 +5577,6 @@ def delete_prediction(
 
 
 def _build_viewport_cache(path: Path, directory: Path, key: str) -> None:
-    from src.api import vector_viewport
     try:
         vector_viewport.prepare_cache(path, directory)
     except vector_viewport.CacheBusyError:
@@ -5573,10 +5590,34 @@ def _build_viewport_cache(path: Path, directory: Path, key: str) -> None:
             _viewport_pending.discard(key)
 
 
-@router.get("/layers/{layer_id}/viewport")
-def layer_viewport(layer_id: int, bbox: str = Query(max_length=120), user: StudioUser = Depends(current_user), db: Session = Depends(get_db)):
-    from src.api import vector_viewport
+def _build_vector_overview(path: Path, index_path: Path, directory: Path, layer_id: int,
+                           checksum: str, field: str, values: list[str] | None,
+                           color: str, category_field: str, category_colors: dict[str, str] | None,
+                           key: str) -> None:
+    try:
+        vector_overview.build_overview(
+            index_path, path, directory, layer_id=layer_id, checksum=checksum,
+            field=field, values=values, color=color,
+            category_field=category_field, category_colors=category_colors,
+        )
+    except Exception:
+        logger.exception("No se pudo preparar la vista general vectorial de la capa %s", layer_id)
+        with _vector_overview_lock:
+            _vector_overview_errors[key] = (time.monotonic(), "No se pudo preparar la vista general completa de esta capa.")
+    finally:
+        with _vector_overview_lock:
+            _vector_overview_pending.discard(key)
 
+
+@router.get("/layers/{layer_id}/viewport")
+def layer_viewport(
+    layer_id: int,
+    bbox: str = Query(max_length=120),
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+    limit: int = 2_000,
+    max_bytes: int = 2 * 1024 * 1024,
+):
     layer = _layer_for_user(db, layer_id, user)
     if layer.layer_type != "vector":
         raise HTTPException(status_code=400, detail="La capa seleccionada no es vectorial.")
@@ -5586,6 +5627,10 @@ def layer_viewport(layer_id: int, bbox: str = Query(max_length=120), user: Studi
             raise ValueError
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="La extensión del mapa no es válida.") from exc
+    if isinstance(limit, bool) or not 1 <= limit <= vector_viewport.MAX_RESULTS:
+        raise HTTPException(status_code=422, detail=f"El límite de geometrías debe estar entre 1 y {vector_viewport.MAX_RESULTS}.")
+    if isinstance(max_bytes, bool) or not 32 * 1024 <= max_bytes <= vector_viewport.MAX_RESPONSE_BYTES:
+        raise HTTPException(status_code=422, detail="El presupuesto de datos del mapa no es válido.")
     path = Path(layer.storage_path)
     directory = DATA_ROOT / "viewport_cache"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -5608,10 +5653,28 @@ def layer_viewport(layer_id: int, bbox: str = Query(max_length=120), user: Studi
                     _viewport_pending.add(key)
                     _viewport_executor.submit(_build_viewport_cache, path, directory, key)
             return JSONResponse(status_code=202, content={"message": f"Preparando índice espacial · {cache.features_processed:,} geometrías revisadas…"})
-        result = vector_viewport.query_viewport(path, values, 10000, cache_dir=directory)
-        if result.exceeded:
-            raise HTTPException(status_code=413, detail="Hay demasiadas geometrías en esta vista. Acerca el mapa para mostrarlas.")
-        return result.geojson
+        west, south, east, north = values
+        latitude_scale = max(math.cos(math.radians((south + north) / 2)), 0.01)
+        # Simplify to roughly half a screen pixel for display only. The source
+        # GeoJSON and all analysis/export paths continue to use exact geometry.
+        simplify_tolerance = max(0.0, min((east - west) * latitude_scale, north - south) / 2400)
+        result = vector_viewport.query_viewport(
+            path,
+            values,
+            limit,
+            cache_dir=directory,
+            response_byte_limit=max_bytes,
+            simplify_tolerance=simplify_tolerance,
+        )
+        count = len(result.geojson.get("features", []))
+        return Response(
+            content=json.dumps(result.geojson, ensure_ascii=False, separators=(",", ":")),
+            media_type="application/geo+json",
+            headers={
+                "X-GeoCrop-Partial": "true" if result.exceeded else "false",
+                "X-GeoCrop-Rendered-Features": str(count),
+            },
+        )
     except vector_viewport.ResourceLimitError as exc:
         raise HTTPException(status_code=413, detail="Esta vista contiene demasiados datos. Acerca el mapa para mostrarlos.") from exc
     except (vector_viewport.CacheNotReadyError, vector_viewport.SourceChangedError) as exc:
@@ -5619,6 +5682,125 @@ def layer_viewport(layer_id: int, bbox: str = Query(max_length=120), user: Studi
     except OSError as exc:
         logger.exception("No se pudo leer la capa para el mapa")
         raise HTTPException(status_code=503, detail="No se pudo leer la capa para el mapa.") from exc
+
+
+@router.get("/layers/{layer_id}/overview.png")
+def layer_vector_overview(
+    layer_id: int,
+    color: str = Query(default="#35d09a", max_length=7),
+    field: str = Query(default="", max_length=128),
+    filter_values: str | None = Query(default=None, max_length=16_000),
+    category_field: str = Query(default="", max_length=128),
+    category_colors_json: str | None = Query(default=None, alias="category_colors", max_length=4_096),
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve a cached, complete-coverage image for a large vector layer."""
+    layer = _layer_for_user(db, layer_id, user)
+    if layer.layer_type != "vector":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="La capa seleccionada no es vectorial.")
+    try:
+        source = Path(layer.storage_path).resolve(strict=True)
+        source.relative_to(DATA_ROOT.resolve(strict=True))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El archivo de la capa no está disponible.") from exc
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El color de la capa no es válido.")
+    if filter_values is None:
+        values = None
+        if field:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Faltan los valores del filtro de la capa.")
+    else:
+        if not field:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Se requiere el campo del filtro de la capa.")
+        try:
+            parsed = json.loads(filter_values)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Los valores del filtro no son válidos.") from exc
+        if not isinstance(parsed, list) or len(parsed) > 100 or any(not isinstance(item, str) or len(item) > 512 for item in parsed):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El filtro supera el límite admitido.")
+        values = parsed
+
+    if category_colors_json is None:
+        category_colors = None
+        if category_field:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Falta la paleta de colores de las clases.")
+    else:
+        if not category_field:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Se requiere el campo de clasificación de la capa.")
+        try:
+            parsed_colors = json.loads(category_colors_json)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="La paleta de colores no es válida.") from exc
+        if not isinstance(parsed_colors, dict) or len(parsed_colors) > 100 or any(
+            not isinstance(key, str) or not re.fullmatch(r"\d{1,6}", key)
+            or not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+            for key, value in parsed_colors.items()
+        ):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="La paleta de colores supera el límite admitido.")
+        category_colors = parsed_colors
+
+    viewport_directory = DATA_ROOT / "viewport_cache"
+    viewport_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source_key = str(source)
+    try:
+        cache_status = vector_viewport.cache_status(source, viewport_directory)
+        if cache_status.state != "ready":
+            with _viewport_lock:
+                error = _viewport_errors.get(source_key)
+                if error and time.monotonic() - error[0] < 60:
+                    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=error[1])
+                if cache_status.state == "missing" and source_key not in _viewport_pending:
+                    if len(_viewport_pending) >= 8:
+                        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"message": "Esperando turno para preparar el índice espacial…"})
+                    used = sum(item.stat().st_size for item in viewport_directory.glob("*.gpkg") if item.is_file())
+                    estimated_space = max(source.stat().st_size * 3, 512 * 1024**2)
+                    if used + estimated_space > 6 * 1024**3 or shutil.disk_usage(viewport_directory).free < estimated_space:
+                        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="No hay espacio suficiente para preparar el índice espacial.")
+                    _viewport_pending.add(source_key)
+                    _viewport_executor.submit(_build_viewport_cache, source, viewport_directory, source_key)
+            return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"message": f"Preparando índice espacial · {cache_status.features_processed:,} geometrías revisadas…"})
+
+        index_path = vector_viewport._paths(source, viewport_directory)[0]
+        overview_directory = DATA_ROOT / "vector_overview_cache"
+        overview_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key, _mask_path, image_path = vector_overview.overview_paths(
+            overview_directory, layer.id, source, str(layer.checksum_sha256 or ""), field, values, color,
+            category_field, category_colors,
+        )
+        if not image_path.is_file():
+            with _vector_overview_lock:
+                error = _vector_overview_errors.get(key)
+                if error and time.monotonic() - error[0] < 60:
+                    raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=error[1])
+                _vector_overview_errors.pop(key, None)
+                if key not in _vector_overview_pending:
+                    if len(_vector_overview_pending) >= 4:
+                        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"message": "La vista general espera turno; la cobertura detallada sigue disponible…"})
+                    _vector_overview_pending.add(key)
+                    _vector_overview_executor.submit(
+                        _build_vector_overview, source, index_path, overview_directory, layer.id,
+                        str(layer.checksum_sha256 or ""), field, values, color,
+                        category_field, category_colors, key,
+                    )
+            return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content={"message": "Preparando la cobertura completa de la capa…"})
+        bounds = vector_overview.overview_bounds(index_path)
+        return FileResponse(
+            image_path,
+            media_type="image/png",
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "Vary": "Authorization",
+                "X-GeoCrop-Bounds": ",".join(f"{value:.8f}" for value in bounds),
+            },
+        )
+    except vector_overview.VectorOverviewError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except (vector_viewport.CacheNotReadyError, vector_viewport.SourceChangedError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="La capa cambió mientras se preparaba. Vuelve a activar su visibilidad.") from exc
+    except OSError as exc:
+        logger.exception("No se pudo servir la vista general de la capa %s", layer_id)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="No se pudo preparar la vista general de la capa.") from exc
 
 
 @router.get("/layers/{layer_id}/content")
@@ -5631,6 +5813,71 @@ def layer_content(layer_id: int, user: StudioUser = Depends(current_user), db: S
         return FileResponse(archive, media_type="application/zip", filename=layer.source_filename)
     media_type = "application/geo+json" if layer.layer_type == "vector" else "image/tiff"
     return FileResponse(layer.storage_path, media_type=media_type, filename=layer.source_filename)
+
+
+@router.get("/layers/{layer_id}/tiles/{z}/{x}/{y}.png")
+def layer_raster_tile(
+    layer_id: int,
+    z: int,
+    x: int,
+    y: int,
+    bands: str | None = Query(default=None, max_length=80),
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Render one authorized raster window as a bounded Web Mercator tile."""
+    layer = _layer_for_user(db, layer_id, user)
+    if layer.layer_type != "raster":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="La capa seleccionada no es raster.")
+    try:
+        source = Path(layer.storage_path).resolve(strict=True)
+        source.relative_to(DATA_ROOT.resolve(strict=True))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="El raster de la capa no está disponible.") from exc
+
+    if bands is not None:
+        try:
+            band_indexes = [int(value.strip()) for value in bands.split(",")]
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Las bandas RGB deben ser índices numéricos.") from exc
+        if len(band_indexes) != 3 or any(index < 1 for index in band_indexes):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Selecciona tres bandas válidas para los canales RGB.")
+    else:
+        configured = (layer.layer_metadata or {}).get("preview_band_indexes")
+        if isinstance(configured, list) and configured and all(isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in configured):
+            band_indexes = configured[:3]
+        else:
+            try:
+                with rasterio.open(source) as dataset:
+                    band_indexes = _default_preview_band_indexes(dataset)
+            except Exception as exc:
+                logger.exception("No se pudieron consultar las bandas del raster %s", layer_id)
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No se pudieron consultar las bandas del GeoTIFF.") from exc
+        if len(band_indexes) == 1:
+            band_indexes = band_indexes * 3
+        elif len(band_indexes) != 3:
+            band_indexes = (band_indexes + [band_indexes[-1]] * 3)[:3]
+
+    try:
+        body = _get_raster_tile_service().render_tile(
+            source,
+            layer_id=layer.id,
+            source_checksum=layer.checksum_sha256,
+            bands=tuple(band_indexes),
+            zoom=z,
+            x=x,
+            y=y,
+        )
+    except RasterTileError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("No se pudo leer el raster %s para generar una tesela", layer_id)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="No se pudo leer el GeoTIFF para generar la tesela.") from exc
+    return Response(
+        content=body,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300", "Vary": "Authorization"},
+    )
 
 
 @router.get("/layers/{layer_id}/preview")

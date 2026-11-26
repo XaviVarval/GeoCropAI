@@ -53,6 +53,31 @@ def test_exact_intersection_null_and_empty(tmp_path):
     assert query(path, (0, 0, 1, 1)).geojson['features'] == [polygon]
 
 
+def test_browser_response_budgets_are_conservative():
+    assert viewport.MAX_RESULTS == 2_000
+    assert viewport.MAX_RESPONSE_BYTES == 2 * 1024 * 1024
+
+
+def test_partial_large_viewport_is_spatially_distributed(tmp_path):
+    path = tmp_path / 'ordered-points.geojson'
+    points = [feature((column + 0.25) / 20, (row + 0.25) / 20)
+              for row in range(20) for column in range(20)]
+    write_layer(path, points)
+    viewport.prepare_cache(path, tmp_path)
+
+    result = viewport.query_viewport(path, (0, 0, 1, 1), 288, cache_dir=tmp_path)
+    coordinates = [item['geometry']['coordinates'] for item in result.geojson['features']]
+
+    assert result.exceeded
+    assert 100 < len(coordinates) <= 288
+    assert min(point[0] for point in coordinates) < 0.1
+    assert max(point[0] for point in coordinates) > 0.9
+    assert min(point[1] for point in coordinates) < 0.1
+    assert max(point[1] for point in coordinates) > 0.9
+    repeated = viewport.query_viewport(path, (0, 0, 1, 1), 288, cache_dir=tmp_path)
+    assert repeated.geojson == result.geojson
+
+
 def test_invalidation_after_replacement_and_in_place_write(layer):
     viewport.prepare_cache(layer, layer.parent)
     replacement = layer.parent / 'replacement'
@@ -119,8 +144,29 @@ def test_resource_limits_and_recovery(layer, monkeypatch):
         query(layer)
     monkeypatch.setattr(viewport, 'MAX_RESPONSE_BYTES', 100000)
     monkeypatch.setattr(viewport, 'MAX_CANDIDATES', 1)
-    with pytest.raises(viewport.ResourceLimitError):
-        query(layer)
+    result = query(layer)
+    assert result.exceeded
+    assert result.geojson['features']
+
+
+def test_display_simplification_preserves_attributes_and_source(tmp_path):
+    path = tmp_path / 'layer.geojson'
+    dense_ring = [[index / 200, 0.001 if index % 2 else 0] for index in range(81)]
+    dense_ring.extend([[.4, .2], [0, .2], [0, 0]])
+    original = {
+        'type': 'Feature',
+        'id': 'orchard-1',
+        'properties': {'species': 'CEREZO', 'nested': {'keep': True}},
+        'geometry': {'type': 'Polygon', 'coordinates': [dense_ring]},
+    }
+    write_layer(path, [original])
+    viewport.prepare_cache(path, path.parent)
+    result = viewport.query_viewport(path, (-1, -1, 1, 1), 10, cache_dir=path.parent, simplify_tolerance=.01)
+    rendered = result.geojson['features'][0]
+    assert rendered['id'] == 'orchard-1'
+    assert rendered['properties'] == original['properties']
+    assert len(rendered['geometry']['coordinates'][0]) < len(original['geometry']['coordinates'][0])
+    assert json.loads(path.read_text(encoding='utf8'))['features'] == [original]
 
 
 @pytest.mark.parametrize('content', [
