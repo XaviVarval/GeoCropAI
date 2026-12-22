@@ -52,6 +52,74 @@ def _metrics_at(y_true: np.ndarray, probabilities: np.ndarray, threshold: float)
     }
 
 
+def aggregate_group_probabilities(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    group_ids: Any,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Aggregate labels and probabilities by group, rejecting mixed labels."""
+    raw_groups = np.asarray(group_ids, dtype=object).reshape(-1)
+    if raw_groups.size != y_true.size or probabilities.size != y_true.size:
+        raise ValueError("Los identificadores de grupo deben corresponder a las muestras de prueba")
+
+    grouped_labels: dict[str, int] = {}
+    grouped_scores: dict[str, list[float]] = {}
+    grouped_sizes: dict[str, int] = {}
+    for label, score, raw_group in zip(y_true, probabilities, raw_groups):
+        if raw_group is None or (isinstance(raw_group, (float, np.floating)) and not np.isfinite(raw_group)):
+            raise ValueError("Los identificadores de grupo de prueba no pueden estar vacíos")
+        group = str(raw_group).strip()
+        if not group:
+            raise ValueError("Los identificadores de grupo de prueba no pueden estar vacíos")
+        numeric_label = int(label)
+        previous_label = grouped_labels.setdefault(group, numeric_label)
+        if previous_label != numeric_label:
+            raise ValueError("Cada grupo de prueba debe tener una sola etiqueta de referencia")
+        grouped_scores.setdefault(group, []).append(float(score))
+        grouped_sizes[group] = grouped_sizes.get(group, 0) + 1
+
+    group_truth = np.asarray([grouped_labels[group] for group in grouped_labels], dtype="uint8")
+    group_probabilities = np.asarray(
+        [float(np.mean(grouped_scores[group])) for group in grouped_labels], dtype="float64"
+    )
+    sizes = np.asarray(list(grouped_sizes.values()), dtype="int64")
+    return group_truth, group_probabilities, sizes
+
+
+def _group_metrics(
+    y_true: np.ndarray,
+    probabilities: np.ndarray,
+    group_ids: Any,
+    threshold: float,
+    threshold_selection: dict[str, Any] | None,
+    group_column: str,
+) -> dict[str, Any]:
+    """Summarize point scores at the polygon level without splitting a group."""
+    group_truth, group_probabilities, sizes = aggregate_group_probabilities(
+        y_true, probabilities, group_ids,
+    )
+    metrics = _metrics_at(group_truth, group_probabilities, threshold)
+    has_two_classes = np.unique(group_truth).size == 2
+    return {
+        "group_column": str(group_column),
+        "aggregation": "mean_probability",
+        "groups": int(group_truth.size),
+        "class_support": {
+            str(label): int(count)
+            for label, count in zip(*np.unique(group_truth, return_counts=True))
+        },
+        "samples_per_group": {
+            "minimum": int(sizes.min()),
+            "median": float(np.median(sizes)),
+            "maximum": int(sizes.max()),
+        },
+        "average_precision": float(average_precision_score(group_truth, group_probabilities)) if has_two_classes else None,
+        "roc_auc": float(roc_auc_score(group_truth, group_probabilities)) if has_two_classes else None,
+        "threshold_selection": threshold_selection or {"enabled": False, "reason": "No se entregó calibración parcelaria"},
+        "metrics_at_threshold": metrics,
+    }
+
+
 def build_training_report(
     *,
     y_train: Any,
@@ -65,6 +133,10 @@ def build_training_report(
     feature_importances: dict[str, float] | None = None,
     validation_metadata: dict[str, Any] | None = None,
     source_labels: Any | None = None,
+    test_group_ids: Any | None = None,
+    group_threshold: float | None = None,
+    group_threshold_selection: dict[str, Any] | None = None,
+    group_column: str = "polygon_id",
 ) -> dict[str, Any]:
     """Build a bounded report and state exactly what the holdout can validate."""
 
@@ -179,7 +251,7 @@ def build_training_report(
                 "false_positive_rate": float(false_positives[index] / negative_count) if negative_count else None,
             })
 
-    return {
+    report = {
         "schema_version": 2,
         "validation": validation,
         "dataset_class_distribution": {str(label): int(count) for label, count in class_distribution.items()},
@@ -202,3 +274,13 @@ def build_training_report(
         "source_label_slices": label_slices,
         "limitations": limitations,
     }
+    if test_group_ids is not None:
+        report["group_metrics"] = _group_metrics(
+            truth,
+            scores,
+            test_group_ids,
+            float(group_threshold if group_threshold is not None else threshold),
+            group_threshold_selection,
+            group_column,
+        )
+    return report

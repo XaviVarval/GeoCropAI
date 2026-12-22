@@ -1,14 +1,14 @@
 # GeoCropAI — grafo de contexto vivo
 
-> Snapshot: 2026-11-20. Este archivo es el índice corto que se debe leer al
+> Snapshot: 2026-12-12. Este archivo es el índice corto que se debe leer al
 > comenzar un nuevo chat o delegar trabajo a un agente.
 
 ## Cómo usarlo
 
-Leer este grafo junto a `docs/AI_CONTEXT.md`, `tasks/plan.md` y `tasks/todo.md`.
+Leer este grafo junto a `docs/AI_CONTEXT.md`, `docs/PROJECT_STATUS.md` y `docs/ROADMAP.md`.
 No volver a recorrer todo el repositorio salvo que una arista o un riesgo lo
 requiera. Después de cada ciclo importante actualizar estado, decisiones y
-próximos pasos aquí y en `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
+próximos pasos aquí y en `../GeoCrop_Boveda/00 - Inicio GeoCropAI.md`.
 
 ## Grafo actual
 
@@ -54,6 +54,14 @@ flowchart LR
     Graphify[graphify-out: graph.json/html/report]
     SecurityAudit[Auditoría seguridad y desarrollo 2026-11]
     Runbook[Runbook de despliegue seguro]
+    CannabisResearch[Línea de investigación Cannabis · propuesta]
+    SpectralLibraries[Bibliotecas Colombia + Matros]
+    SensorProfiles[Perfiles SRF por sensor]
+    LeafEvidence[Separabilidad foliar]
+    ImageEvidence[Validación georreferenciada externa]
+    ResearchPlan[docs/research/PLAN_TRABAJO_V1.md]
+    SpectralModule[Módulo espectral propuesto · contratos propios]
+    SharedInfra[Servicios compartidos mediante adaptadores]
 
     User --> Studio
     Studio --> Web
@@ -114,6 +122,17 @@ flowchart LR
     Docs --> SecurityAudit
     Docs --> Runbook
     Graphify --> Obsidian
+    ResearchPlan --> CannabisResearch
+    CannabisResearch --> SpectralModule
+    SpectralModule --> SpectralLibraries
+    SpectralModule --> SensorProfiles
+    SpectralLibraries --> CannabisResearch
+    CannabisResearch --> LeafEvidence
+    SensorProfiles --> LeafEvidence
+    LeafEvidence --> ImageEvidence
+    ImageEvidence -. Sólo tras validación externa .-> ML
+    SpectralModule -. Integración operativa después de P6/P7 .-> ML
+    SpectralModule --> SharedInfra
 ```
 
 ## Estado resumido
@@ -146,12 +165,26 @@ flowchart LR
 | Auto-tuning ML | Operativo y probado | `src/models/tuning.py`, 50 tests focalizados |
 | Ayuda OAuth/GEE | Disponible desde el icono de información de la sección GEE; explica proyecto Cloud, cliente opcional, audiencia, usuarios de prueba y retorno OAuth | `web/src/App.tsx`, `web/src/styles.css`, `docs/guides/GEE_GOOGLE_CLOUD_SETUP.md` |
 | Persistencia local configurable | Diseñada, pendiente | `docs/architecture/storage-and-raster-lifecycle.md` |
-| Retención/cuotas | Pendiente | `tasks/todo.md` |
-| Worker durable / MinIO | Fase futura | `tasks/plan.md` |
+| Retención/cuotas | Pendiente en el snapshot de 2026-11-20 | Seguimiento por verificar en `docs/PROJECT_STATUS.md` |
+| Worker durable / MinIO | Fase futura en el snapshot de 2026-11-20 | `docs/ROADMAP.md`; revalidar antes de planificar |
 | Seguridad de secretos | No se inspeccionó `secrets/`; `.env` tiene permisos 0600, API key nueva y contraseña actual de DB validada sin rotación; runtime desplegado | `docs/security/SECURITY_AUDIT_2026-11.md`, `docs/operations/OPERATIONS_RUNBOOK.md` |
 | GEE y Drive | Exporta el composite de 50 bandas por OAuth del usuario; salida automática o intento COG único. El usuario descarga TIFF(s); el ZIP de teselas se carga manualmente | `docs/architecture/gee-drive-export.md` |
 
 ## Decisiones activas
+
+### Investigación espectral (plan en ejecución por etapas; 2026-12-13)
+
+- El plan científico v1 y su revisión crítica están en `docs/research/`; el usuario autorizó iniciar la ejecución por etapas.
+- La arquitectura objetivo es un módulo espectral autónomo dentro de GeoCropAI, con contratos propios y conexión al resto mediante límites explícitos/adaptadores.
+- La línea Cannabis debe probar por separado señal foliar, respuesta en bandas y generalización en imagen georreferenciada.
+- La atribución a especie queda bloqueada si especie y fuente/protocolo están confundidos; no se libera integración operacional sin evaluación externa acordada.
+- P1 confirmó 800 espectros Colombia y 720 Matros. Colombia cubre 410,029–889,856 nm y tiene grilla no uniforme, normalización no especificada, cuatro fechas frente a tres etapas descritas y 812 valores <0. Matros cubre 350–2500 nm; los grupos de partición son cultivar+suelo+planta (240) con tres hojas técnicas; hay 15 filas `Gender=Dead`. Ninguna biblioteca aporta especies negativas. Evidencia en `docs/research/DATA_AUDIT_2026-12-13.md` y manifiesto JSON adyacente.
+- Inventario SRF inicial en `docs/research/SENSOR_SRF_INVENTORY_2026-12-13.md`: WV3 tiene anexo numérico primario localizado; WV2 requiere obtener/validar valores numéricos; FASat/NAOMI dispone de cinco perfiles ASCII curados por SVO, atribuidos al artículo de calibración de Mattar et al. 2014. Aún no se calculó cobertura ni se aprobaron perfiles para convolución.
+- Auditoría reproducible de fuentes: `experiments/spectral/audit_libraries.py`. Los CSV originales no se editaron. No hay código espectral operacional implementado.
+- Reutilización de baseline documentada en `docs/research/BASELINE_REUSE_AUDIT_2026-12-13.md`: GEE 50/60 se conserva; algunos flujos permiten split por fila cuando no hay `polygon_id`; el nuevo módulo requiere split por planta. Tests y dependencias declaradas están inventariados; la ejecución parcial queda detallada en `docs/research/BASELINE_TESTS_2026-12-13.md`.
+- Contratos de dominio preliminares en `docs/research/SPECTRAL_CONTRACTS_DRAFT_V0.md`; modelo de biblioteca, medición nativa, SRF, receta de bandas, experimento y modelo. Son propuestas de investigación, sin API implementada ni contrato congelado.
+- La prueba local en Python 3.14 dio 453 passed, 10 skipped, 3 xfailed, 2 failed; la causa CatBoost es dependencia ausente y la prueba de determinismo se corrigió/validó focalmente al excluir marcas de tiempo. `test_api.py` se reservó para PostgreSQL aislado. Ver `docs/research/BASELINE_TESTS_2026-12-13.md`.
+- Ver [[../GeoCrop_Boveda/03 - Investigación espectral|nota de investigación en Obsidian]] y [[../GeoCrop_Boveda/04 - Decisiones y continuidad|decisiones vivas]].
 
 - Los binarios de usuario viven por ahora en volúmenes locales del host; la DB
   guarda metadatos y rutas relativas, no el contenido raster.
@@ -343,3 +376,21 @@ flowchart LR
   2026-11-19: 153076 nodos y 304313 aristas. `GRAPH_REPORT.md` y `graph.html`
   siguen mostrando la agrupación de comunidades anterior porque no se ejecutó
   el clustering completo.
+
+## Módulo de investigación Cannabis — 2026-12-18
+
+La implementación experimental enlaza `web/src/CannabisResearchModule.tsx`,
+`web/src/cannabisResearchApi.ts`, `src/api/routes/cannabis_research.py`, los
+modelos ORM y la migración aditiva 008. El módulo lee las capas del proyecto
+Cannabis y mantiene escenas, polígonos y exportaciones fuera del entrenamiento
+operacional. Los sidecars pueden precargar datos de producto; la correspondencia
+de bandas siempre se confirma manualmente y puede completarse sin metadatos.
+El contrato y límites científicos están en
+`docs/research/CANNABIS_RESEARCH_MODULE_V0.md`; la continuidad de decisiones
+está en `GeoCrop_Boveda/04 - Decisiones y continuidad.md`.
+
+## Entrenamiento TESSERA verificado en Studio — 2026-12-22
+
+La importación real del paquete `gee_SECTOR_2_OHIGGINS_2024_tessera.zip` creó un dataset con 78.475 filas y 188 predictores. `create_training` resolvió automáticamente el modo TESSERA aun con el request legacy `sentinel_only`; XGBoost terminó y el checkpoint conservó el contrato y las 128 dimensiones. El dataset GEE `CEREZO_2022_MAULE_CC` solo contiene la clase positiva porque sus 9.344 polígonos tienen `ESPECIE=CEREZO`; `SECTOR_2_OHIGGINS` sí aporta negativos de otras especies. API y UI ahora hacen preflight de exactamente dos clases.
+
+La predicción con el modelo combinado rechaza correctamente un raster Sentinel-only de 60 bandas. Exportar embedding y construir/cargar el stack combinado más `.tessera.json` sigue siendo un paso externo; aún no se verificó inferencia real co-registrada. El visor de alta calidad de la capa GEE id 11 aparece negro y queda como pendiente separado. Resultados, límites y verificación: `docs/research/VERIFICACION_TESSERA_STUDIO_2026-12-22.md`.

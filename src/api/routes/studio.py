@@ -18,8 +18,10 @@ import shutil
 import threading
 import time
 import uuid
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -68,7 +70,9 @@ from src.api.v1_schemas import (
     AlgorithmView,
     BulkLayerDeleteRequest,
     BulkLayerDeleteView,
+    DatasetRenameRequest,
     DatasetView,
+    ExperimentRenameRequest,
     GeeAssetInspectRequest,
     GeeAssetView,
     GeeDatasetRequest,
@@ -230,6 +234,7 @@ def _experiment_view(experiment: StudioExperiment) -> ExperimentView:
         dataset_id=experiment.dataset_id,
         job_id=experiment.job_id,
         algorithm_id=experiment.algorithm_id,
+        display_name=str((experiment.parameters or {}).get("display_name") or experiment.algorithm_id),
         status=experiment.status,
         parameters=experiment.parameters or {},
         metrics=experiment.metrics or {},
@@ -1087,6 +1092,38 @@ def list_datasets(project_id: int, user: StudioUser = Depends(current_user), db:
     return [_dataset_view(row) for row in rows]
 
 
+@router.patch("/projects/{project_id}/datasets/{dataset_id}", response_model=DatasetView)
+def rename_dataset(
+    project_id: int,
+    dataset_id: int,
+    request: DatasetRenameRequest,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _project_for_user(db, project_id, user)
+    dataset = (
+        db.query(StudioDataset)
+        .filter(StudioDataset.id == dataset_id, StudioDataset.project_id == project_id)
+        .with_for_update()
+        .first()
+    )
+    if dataset is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset no encontrado en el proyecto")
+
+    name = request.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El nombre del dataset no puede quedar vacío.")
+
+    dataset.name = name
+    try:
+        db.commit()
+        db.refresh(dataset)
+    except Exception:
+        db.rollback()
+        raise
+    return _dataset_view(dataset)
+
+
 @router.get("/projects/{project_id}/datasets/{dataset_id}/download")
 def download_dataset(project_id: int, dataset_id: int, user: StudioUser = Depends(current_user), db: Session = Depends(get_db)):
     _project_for_user(db, project_id, user)
@@ -1230,7 +1267,9 @@ async def upload_dataset(
         if resolved_target and resolved_target not in frame.columns:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"La columna target '{resolved_target}' no existe")
         dataset_group_columns = {"polygon_id"}
-        dataset_metadata_columns = {"system:index", "especie_original", ".geo"}
+        dataset_metadata_columns = {
+            "system:index", "especie_original", ".geo", "sample_id", "source_polygon_id", "longitude", "latitude",
+        }
         numeric_features = [
             column for column in frame.select_dtypes(include="number").columns
             if column != resolved_target and column not in (dataset_group_columns | dataset_metadata_columns)
@@ -1289,6 +1328,151 @@ async def upload_dataset(
         await file.close()
 
 
+@router.post(
+    "/projects/{project_id}/datasets/tessera-package",
+    response_model=DatasetView,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_tessera_dataset_package(
+    project_id: int,
+    file: UploadFile = File(...),
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Import a checksum-verified experimental Sentinel + TESSERA package."""
+    _project_for_user(db, project_id, user)
+    if Path(file.filename or "").suffix.lower() != ".zip":
+        raise HTTPException(status_code=415, detail="Sube el paquete ZIP exportado por el constructor TESSERA")
+
+    from src.models.feature_contracts import resolve_feature_names, validate_tessera_dataset_manifest
+
+    dataset_id = uuid.uuid4().hex
+    dataset_dir = DATA_ROOT / "projects" / str(project_id) / "datasets"
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    package_path = dataset_dir / f".{dataset_id}.upload.zip"
+    storage_path = dataset_dir / f"{dataset_id}_tessera_dataset.csv"
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with package_path.open("xb") as package_target:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_DATASET_BYTES + 2 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="El paquete TESSERA supera el límite de carga permitido")
+                package_target.write(chunk)
+
+        try:
+            with zipfile.ZipFile(package_path, "r") as archive:
+                infos = archive.infolist()
+                names = [info.filename for info in infos]
+                if len(names) != 2 or set(names) != {"dataset.csv", "manifest.json"} or len(set(names)) != len(names):
+                    raise HTTPException(status_code=422, detail="El paquete debe contener únicamente dataset.csv y manifest.json")
+                by_name = {info.filename: info for info in infos}
+                csv_info, manifest_info = by_name["dataset.csv"], by_name["manifest.json"]
+                if any(info.flag_bits & 0x1 for info in infos):
+                    raise HTTPException(status_code=422, detail="No se aceptan archivos ZIP cifrados")
+                if csv_info.file_size < 1 or csv_info.file_size > MAX_DATASET_BYTES or manifest_info.file_size > 2 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="El CSV o manifiesto excede su límite permitido")
+                try:
+                    raw_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError, RuntimeError) as exc:
+                    raise HTTPException(status_code=422, detail="El manifiesto TESSERA no es JSON UTF-8 válido") from exc
+                try:
+                    manifest = validate_tessera_dataset_manifest(raw_manifest)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+                with archive.open("dataset.csv", "r") as source, storage_path.open("xb") as target:
+                    while chunk := source.read(1024 * 1024):
+                        digest.update(chunk)
+                        target.write(chunk)
+        except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError) as exc:
+            raise HTTPException(status_code=422, detail="El paquete ZIP está dañado o no se puede leer") from exc
+
+        if digest.hexdigest().lower() != str(manifest.get("combined_csv_sha256", "")).lower():
+            raise HTTPException(status_code=422, detail="El checksum del CSV no coincide con el manifiesto TESSERA")
+        try:
+            import csv
+            import pandas as pd
+
+            with storage_path.open("r", encoding="utf-8-sig", newline="") as source:
+                reader = csv.reader(source)
+                header = next(reader, None)
+                if not header or len(set(header)) != len(header):
+                    raise HTTPException(status_code=422, detail="El CSV combinado requiere encabezados únicos y no vacíos")
+                row_count = sum(1 for _ in reader)
+            if row_count != manifest["sample_count"]:
+                raise HTTPException(status_code=422, detail="El número de filas no coincide con el manifiesto TESSERA")
+            feature_names = resolve_feature_names(
+                header,
+                feature_contract=manifest["feature_contract"],
+                target_column="clase",
+            )
+            if feature_names != manifest["feature_names"]:
+                raise HTTPException(status_code=422, detail="El orden de columnas no coincide con el contrato declarado")
+            frame = pd.read_csv(storage_path, nrows=DATASET_PROFILE_MAX_ROWS)
+            if frame.empty or "polygon_id" not in frame or "clase" not in frame:
+                raise HTTPException(status_code=422, detail="El CSV combinado requiere filas, polygon_id y clase")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="No se pudo validar el CSV combinado TESSERA") from exc
+
+        numeric_features = list(manifest["feature_names"])
+        profile = {
+            "columns": [{"name": str(column), "dtype": str(frame[column].dtype), "nulls": int(frame[column].isna().sum())} for column in frame.columns],
+            "row_count_sample": int(row_count),
+            "profile_sampled": row_count > DATASET_PROFILE_MAX_ROWS,
+            "column_count": int(len(frame.columns)),
+            "numeric_features": numeric_features,
+            "feature_count": len(numeric_features),
+            "target_column": "clase",
+            "group_column": "polygon_id",
+            "group_count_sample": int(frame["polygon_id"].nunique(dropna=True)),
+            "grouped_validation_ready": bool(frame["polygon_id"].notna().all()),
+            "class_distribution": {str(key): int(value) for key, value in frame["clase"].value_counts(dropna=False).items()},
+            "feature_contract": manifest["feature_contract"],
+            "base_feature_contract": manifest["base_feature_contract"],
+            "tessera_manifest": manifest,
+        }
+        artifact_id = uuid.uuid4().hex
+        db.add(StudioArtifact(
+            id=artifact_id,
+            project_id=project_id,
+            owner_id=user.id,
+            artifact_type="dataset_csv",
+            storage_path=str(storage_path),
+            mime_type="text/csv",
+            checksum_sha256=digest.hexdigest(),
+            size_bytes=storage_path.stat().st_size,
+            artifact_metadata=profile,
+        ))
+        dataset = StudioDataset(
+            project_id=project_id,
+            owner_id=user.id,
+            name=Path(file.filename or "tessera_dataset.zip").stem,
+            storage_path=str(storage_path),
+            checksum_sha256=digest.hexdigest(),
+            size_bytes=storage_path.stat().st_size,
+            schema=profile,
+        )
+        db.add(dataset)
+        db.commit()
+        db.refresh(dataset)
+        return _dataset_view(dataset)
+    except HTTPException:
+        db.rollback()
+        storage_path.unlink(missing_ok=True)
+        raise
+    except Exception:
+        db.rollback()
+        storage_path.unlink(missing_ok=True)
+        raise
+    finally:
+        package_path.unlink(missing_ok=True)
+        await file.close()
+
+
 def _run_training_job(
     *,
     project_id: int,
@@ -1306,6 +1490,7 @@ def _run_training_job(
     hyperparams: dict,
     classification_mode: str = "binary",
     feature_contract: str | None = None,
+    feature_contract_metadata: dict | None = None,
     selected_classes: list[str] | None = None,
 ) -> None:
     """Ejecuta un entrenamiento fuera del request y persiste su resultado.
@@ -1375,6 +1560,7 @@ def _run_training_job(
             tuning_metric=tuning_metric,
             progress_callback=report_training_progress,
             feature_contract=feature_contract,
+            feature_contract_metadata=feature_contract_metadata,
             **({"selected_classes": selected_classes} if classification_mode == "multiclass" else {}),
             **model_overrides,
         )
@@ -1400,6 +1586,7 @@ def _run_training_job(
                 "experiment_id": experiment_id,
                 "classification_mode": classification_mode,
                 "feature_contract": feature_contract,
+                "feature_contract_metadata": feature_contract_metadata or {},
                 "metrics": metrics,
             },
         ))
@@ -1831,12 +2018,61 @@ def create_training(
             detail=f"El algoritmo '{request.algorithm_id}' no está disponible en este runtime",
         )
 
+    from src.models.feature_contracts import (
+        resolve_feature_names,
+        resolve_dataset_training_feature_mode,
+        resolve_training_feature_contract,
+        validate_tessera_dataset_manifest,
+    )
+    try:
+        feature_mode = resolve_dataset_training_feature_mode(
+            dataset.schema or {}, requested_feature_mode=request.feature_mode,
+        )
+        if feature_mode == "sentinel_plus_tessera" and request.classification_mode != "binary":
+            raise HTTPException(status_code=422, detail="El modo Sentinel + TESSERA está habilitado solo para la comparación binaria de cerezo.")
+        feature_contract, tessera_manifest = resolve_training_feature_contract(
+            feature_mode=feature_mode,
+            base_feature_contract=request.base_feature_contract,
+            dataset_schema=dataset.schema or {},
+        )
+        if tessera_manifest is not None:
+            validate_tessera_dataset_manifest(tessera_manifest, csv_sha256=dataset.checksum_sha256)
+        import pandas as pd
+        if request.classification_mode == "binary":
+            from src.models.train import validate_binary_target_values
+            target_values = pd.read_csv(dataset.storage_path, usecols=[target_column])[target_column]
+            validate_binary_target_values(target_values, target_column)
+        header = pd.read_csv(dataset.storage_path, nrows=0).columns.tolist()
+        resolved_features = resolve_feature_names(
+            header,
+            feature_contract=feature_contract,
+            target_column=target_column,
+        )
+        if feature_contract and resolved_features is None:
+            raise ValueError("El contrato seleccionado no resolvió una lista explícita de variables")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail="No se pudo abrir el CSV del dataset para validar sus variables") from exc
+
+    feature_contract_metadata = None
+    if feature_mode == "sentinel_plus_tessera" and tessera_manifest is not None:
+        feature_contract_metadata = {
+            "dataset_manifest": tessera_manifest,
+            "dataset_checksum_sha256": dataset.checksum_sha256,
+            "inference_status": "experimental_stack_required",
+        }
+
     job_id = uuid.uuid4().hex
     experiment_id = uuid.uuid4().hex
     parameters = {
         "classification_mode": request.classification_mode,
         "selected_classes": request.selected_classes,
-        "feature_contract": (dataset.schema or {}).get("feature_contract"),
+        "feature_contract": feature_contract,
+        "feature_mode": feature_mode,
+        "feature_mode_requested": request.feature_mode,
+        "base_feature_contract": request.base_feature_contract or (dataset.schema or {}).get("base_feature_contract"),
+        "feature_contract_metadata": feature_contract_metadata,
         "test_size": request.test_size,
         "target_column": target_column,
         "auto_tune": request.auto_tune,
@@ -1905,7 +2141,8 @@ def create_training(
         hyperparams=request.hyperparams,
         classification_mode=request.classification_mode,
         selected_classes=request.selected_classes,
-        feature_contract=(dataset.schema or {}).get("feature_contract"),
+        feature_contract=feature_contract,
+        feature_contract_metadata=feature_contract_metadata,
     )
     return _experiment_view(experiment)
 
@@ -1916,6 +2153,45 @@ def get_experiment(experiment_id: str, user: StudioUser = Depends(current_user),
     if experiment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Experimento no encontrado")
     _project_for_user(db, experiment.project_id, user)
+    return _experiment_view(experiment)
+
+
+@router.patch("/projects/{project_id}/experiments/{experiment_id}", response_model=ExperimentView)
+def rename_experiment_model(
+    project_id: int,
+    experiment_id: str,
+    request: ExperimentRenameRequest,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Change only the visible name of a successfully trained model."""
+    _project_for_user(db, project_id, user)
+    experiment = (
+        db.query(StudioExperiment)
+        .filter(StudioExperiment.id == experiment_id, StudioExperiment.project_id == project_id)
+        .with_for_update()
+        .first()
+    )
+    if experiment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Modelo no encontrado en el proyecto")
+    if experiment.status != "succeeded" or not experiment.model_artifact_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Solo se puede cambiar el nombre de un modelo entrenado correctamente.",
+        )
+
+    name = request.name.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El nombre del modelo no puede quedar vacío.")
+    parameters = dict(experiment.parameters or {})
+    parameters["display_name"] = name
+    experiment.parameters = parameters
+    try:
+        db.commit()
+        db.refresh(experiment)
+    except Exception:
+        db.rollback()
+        raise
     return _experiment_view(experiment)
 
 
@@ -2096,6 +2372,134 @@ def _shapefile_zip_to_geojson(path: Path) -> dict:
     return json.loads(frame.to_json(drop_id=True, to_wgs84=True))
 
 
+def _extract_tessera_stack_zip(
+    archive_path: Path,
+    *,
+    layer_dir: Path,
+    layer_id: str,
+) -> tuple[Path, Path, dict, str, int] | None:
+    """Extract and validate a flat GeoTIFF + TESSERA-sidecar ZIP package.
+
+    Returns ``None`` for ordinary shapefile ZIPs. No archive path is extracted
+    directly, preventing traversal and preserving the sidecar adjacency that
+    prediction validation requires.
+    """
+    from src.models.feature_contracts import (
+        COMBINED_FEATURE_CONTRACTS,
+        TESSERA_FEATURE_NAMES,
+    )
+
+    try:
+        archive = zipfile.ZipFile(archive_path)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ValueError("El archivo ZIP no se puede leer") from exc
+
+    with archive:
+        members = [item for item in archive.infolist() if not item.is_dir()]
+        if len(members) != 2 or any(item.flag_bits & 0x1 for item in members):
+            return None
+        names = [item.filename for item in members]
+        if any("/" in name or "\\" in name or name in {".", ".."} for name in names):
+            return None
+        raster_members = [item for item in members if Path(item.filename).suffix.lower() in {".tif", ".tiff"}]
+        if len(raster_members) != 1:
+            return None
+        raster_member = raster_members[0]
+        sidecar_name = f"{raster_member.filename}.tessera.json"
+        sidecar_members = [item for item in members if item.filename == sidecar_name]
+        if len(sidecar_members) != 1:
+            return None
+        sidecar_member = sidecar_members[0]
+        if raster_member.file_size > MAX_RASTER_UPLOAD_BYTES or sidecar_member.file_size > 1024 * 1024:
+            raise ValueError("El stack TESSERA supera el límite de tamaño permitido")
+
+        safe_name = SAFE_NAME.sub("_", Path(raster_member.filename).name) or "tessera_stack.tif"
+        layer_dir.mkdir(parents=True, exist_ok=True)
+        raster_path = layer_dir / f"{layer_id}_{safe_name}"
+        sidecar_path = Path(f"{raster_path}.tessera.json")
+        digest = hashlib.sha256()
+        raster_size = 0
+        try:
+            with archive.open(raster_member) as source, raster_path.open("xb") as target:
+                while chunk := source.read(1024 * 1024):
+                    raster_size += len(chunk)
+                    if raster_size > MAX_RASTER_UPLOAD_BYTES:
+                        raise ValueError("El GeoTIFF del stack supera el límite de tamaño permitido")
+                    digest.update(chunk)
+                    target.write(chunk)
+            sidecar_bytes = archive.read(sidecar_member)
+            sidecar_path.write_bytes(sidecar_bytes)
+            sidecar = json.loads(sidecar_bytes.decode("utf-8-sig"))
+            if not isinstance(sidecar, dict):
+                raise ValueError("El sidecar del stack debe ser un objeto JSON")
+            if sidecar.get("format") != "geocropai-cherry-tessera-inference-stack" or sidecar.get("schema_version") != 1:
+                raise ValueError("Formato o versión del stack TESSERA no soportados")
+
+            contract = sidecar.get("feature_contract")
+            combined = COMBINED_FEATURE_CONTRACTS.get(contract)
+            feature_names = sidecar.get("feature_names")
+            if combined is None or not isinstance(feature_names, list):
+                raise ValueError("El sidecar no declara un contrato de features combinado válido")
+            expected_base_contract, base_count = combined
+            if sidecar.get("base_feature_contract") != expected_base_contract:
+                raise ValueError("El contrato Sentinel base del sidecar no coincide")
+            if len(feature_names) != base_count + len(TESSERA_FEATURE_NAMES):
+                raise ValueError("La lista de bandas no coincide con el contrato declarado")
+            if feature_names[-len(TESSERA_FEATURE_NAMES):] != list(TESSERA_FEATURE_NAMES):
+                raise ValueError("El orden de las dimensiones TESSERA no es el oficial")
+            if any(not isinstance(name, str) or not name.strip() for name in feature_names):
+                raise ValueError("El sidecar contiene nombres de banda vacíos")
+            if sidecar.get("raster_sha256") != digest.hexdigest():
+                raise ValueError("El checksum del GeoTIFF no coincide con el sidecar")
+            if sidecar.get("resampling") != "nearest":
+                raise ValueError("El stack TESSERA debe declarar remuestreo nearest")
+            source_hashes = sidecar.get("source_sha256")
+            required_hashes = ("sentinel_raster", "tessera_raster", "training_manifest", "raster_metadata_manifest")
+            if not isinstance(source_hashes, dict) or any(
+                not isinstance(source_hashes.get(key), str)
+                or re.fullmatch(r"[a-fA-F0-9]{64}", source_hashes[key]) is None
+                for key in required_hashes
+            ):
+                raise ValueError("El sidecar no declara hashes válidos de los datos de origen")
+            identity = sidecar.get("embedding_identity")
+            identity_keys = (
+                "dataset_name", "dataset_version", "dataset_variant", "geotessera_version",
+                "embedding_year", "temporal_aggregation", "dimension_count", "resolution_meters",
+                "value_dtype", "value_representation", "window_start", "window_end", "coordinate_crs",
+            )
+            if not isinstance(identity, dict) or any(identity.get(key) is None for key in identity_keys):
+                raise ValueError("El sidecar no declara la identidad completa del embedding")
+            grid = sidecar.get("grid")
+            if not isinstance(grid, dict):
+                raise ValueError("El sidecar no declara la grilla del GeoTIFF")
+            with rasterio.open(raster_path) as raster:
+                observed_transform = [
+                    raster.transform.a, raster.transform.b, raster.transform.c,
+                    raster.transform.d, raster.transform.e, raster.transform.f,
+                ]
+                if raster.crs is None or grid.get("crs") != raster.crs.to_string():
+                    raise ValueError("El CRS del sidecar no coincide con el GeoTIFF")
+                if grid.get("width") != raster.width or grid.get("height") != raster.height:
+                    raise ValueError("Las dimensiones del sidecar no coinciden con el GeoTIFF")
+                if raster.count != len(feature_names) or list(raster.descriptions) != feature_names:
+                    raise ValueError("El conteo u orden de bandas del GeoTIFF no coincide con el sidecar")
+                try:
+                    declared_transform = np.asarray(grid.get("transform"), dtype="float64")
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("La transformación del sidecar no es numérica") from exc
+                if (
+                    declared_transform.shape != (6,)
+                    or not np.isfinite(declared_transform).all()
+                    or not np.allclose(declared_transform, observed_transform, rtol=0, atol=1e-9)
+                ):
+                    raise ValueError("La transformación declarada no coincide con el GeoTIFF")
+            return raster_path, sidecar_path, sidecar, digest.hexdigest(), raster_size
+        except Exception:
+            raster_path.unlink(missing_ok=True)
+            sidecar_path.unlink(missing_ok=True)
+            raise
+
+
 def _raster_band_names(dataset) -> list[str]:
     """Return useful labels from descriptions or per-band GeoTIFF tags."""
     names = []
@@ -2233,6 +2637,11 @@ def _resolve_raster_band_indexes(required_features: list[str], descriptions: tup
 def _validate_prediction_raster(input_path: Path, model_path: Path) -> dict[str, object]:
     """Valida la compatibilidad modelo/GeoTIFF antes de crear un job."""
     from src.models.registry import load_model
+    from src.models.feature_contracts import (
+        COMBINED_FEATURE_CONTRACTS,
+        validate_tessera_dataset_manifest,
+        validate_tessera_inference_sidecar,
+    )
 
     model = load_model(model_path)
     required_features = [str(feature) for feature in model.feature_names]
@@ -2267,6 +2676,59 @@ def _validate_prediction_raster(input_path: Path, model_path: Path) -> dict[str,
                     "available_bands": _raster_band_names(source),
                 },
             )
+        feature_contract = getattr(model, "feature_contract", None)
+        if feature_contract in COMBINED_FEATURE_CONTRACTS:
+            metadata = getattr(model, "feature_contract_metadata", None)
+            training_manifest = metadata.get("dataset_manifest") if isinstance(metadata, dict) else None
+            try:
+                training_manifest = validate_tessera_dataset_manifest(training_manifest)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"code": "TESSERA_MODEL_MANIFEST_INVALID", "message": "El modelo combinado no tiene una procedencia TESSERA válida."},
+                ) from exc
+            sidecar_path = Path(f"{input_path}.tessera.json")
+            if not sidecar_path.is_file() or sidecar_path.stat().st_size > 1024 * 1024:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "TESSERA_STACK_SIDECAR_REQUIRED",
+                        "message": "Este modelo requiere un GeoTIFF combinado preparado por TESSERA, con su sidecar .tessera.json junto al archivo.",
+                    },
+                )
+            try:
+                sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise HTTPException(status_code=422, detail={"code": "TESSERA_STACK_SIDECAR_INVALID", "message": "No se pudo leer el sidecar TESSERA."}) from exc
+            raster_digest = hashlib.sha256()
+            with input_path.open("rb") as raster_file:
+                while chunk := raster_file.read(1024 * 1024):
+                    raster_digest.update(chunk)
+            raster_info = {
+                "crs": source.crs.to_string(),
+                "width": source.width,
+                "height": source.height,
+                "count": source.count,
+                "transform": [source.transform.a, source.transform.b, source.transform.c,
+                              source.transform.d, source.transform.e, source.transform.f],
+            }
+            try:
+                validate_tessera_inference_sidecar(
+                    sidecar,
+                    training_manifest=training_manifest,
+                    raster_info=raster_info,
+                    raster_sha256=raster_digest.hexdigest(),
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={"code": "TESSERA_STACK_INCOMPATIBLE", "message": str(exc)},
+                ) from exc
+            if indexes != list(range(1, len(required_features) + 1)):
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "TESSERA_STACK_BAND_ORDER", "message": "Las bandas del stack TESSERA deben estar en el orden exacto Sentinel y tessera_000…127."},
+                )
         quantiles = getattr(model, "training_feature_quantiles", {}) or {}
         spectral_features = [
             (feature, index, quantiles.get(feature))
@@ -2619,6 +3081,39 @@ def _run_multiclass_prediction(
     db.commit()
 
 
+def _prepare_prediction_input(input_path, model_path, model, output_root, check_cancellation, report_progress):
+    """Prepare combined inputs in the worker and validate the actual raster used."""
+    from src.models.feature_contracts import COMBINED_FEATURE_CONTRACTS, validate_tessera_dataset_manifest
+
+    path = Path(input_path)
+    if getattr(model, "feature_contract", None) in COMBINED_FEATURE_CONTRACTS:
+        metadata = getattr(model, "feature_contract_metadata", None)
+        manifest = validate_tessera_dataset_manifest(
+            metadata.get("dataset_manifest") if isinstance(metadata, dict) else None
+        )
+        # A raster containing any TESSERA bands is an existing combined stack;
+        # never silently rebuild it to bypass a missing or invalid sidecar.
+        with rasterio.open(path) as source:
+            names = _raster_band_names(source)
+        if not Path(f"{path}.tessera.json").exists() and not any(
+            str(name).lower().startswith("tessera_") for name in names
+        ):
+            report_progress(0.03, "Preparando stack Sentinel + TESSERA", force=True)
+            check_cancellation(force=True)
+            from experiments.cherry_tessera.auto_inference import prepare_tessera_inference
+
+            path = Path(prepare_tessera_inference(path, manifest, output_root / "tessera_input"))
+            check_cancellation(force=True)
+        report_progress(0.04, "Validando stack Sentinel + TESSERA", force=True)
+        try:
+            _validate_prediction_raster(path, Path(model_path))
+        except HTTPException as exc:
+            detail = exc.detail
+            raise ValueError(detail.get("message", str(detail)) if isinstance(detail, dict) else str(detail)) from exc
+        check_cancellation(force=True)
+    return str(path)
+
+
 def _run_prediction_job(
     *,
     project_id: int,
@@ -2684,6 +3179,9 @@ def _run_prediction_job(
         from src.models.registry import load_model
 
         model = load_model(model_path)
+        input_path = _prepare_prediction_input(
+            input_path, model_path, model, output_root, check_cancellation, report_progress
+        )
         if getattr(model, "classification_mode", "binary") == "multiclass":
             _run_multiclass_prediction(
                 db, project_id=project_id, owner_id=owner_id, prediction_id=prediction_id,
@@ -3384,6 +3882,8 @@ def _run_gee_dataset_job(
     credential_mode: str,
     output_path: str,
     feature_contract: str = "cerezo_sentinel2_50_v1",
+    include_spatial_metadata: bool = False,
+    source_id_property: str | None = None,
 ) -> None:
     """Genera un CSV etiquetado desde GEE y lo registra como dataset Studio."""
 
@@ -3420,6 +3920,8 @@ def _run_gee_dataset_job(
             label_property=label_property,
             positive_label=positive_label,
             feature_contract=feature_contract,
+            include_spatial_metadata=include_spatial_metadata,
+            source_id_property=source_id_property,
             output_path=target,
             cancel_check=lambda: _gee_job_cancel_requested(job_id, owner_id),
             progress_callback=lambda done, total: _set_gee_job_stage(
@@ -3434,7 +3936,9 @@ def _run_gee_dataset_job(
         if frame.empty or len(frame.columns) == 0:
             raise ValueError("Earth Engine devolvió un CSV vacío")
         dataset_group_columns = {"polygon_id"}
-        dataset_metadata_columns = {"system:index", "especie_original", ".geo"}
+        dataset_metadata_columns = {
+            "system:index", "especie_original", ".geo", "source_polygon_id", "sample_id", "longitude", "latitude",
+        }
         numeric_features = [
             column for column in frame.select_dtypes(include="number").columns
             if column != "clase" and column not in (dataset_group_columns | dataset_metadata_columns)
@@ -3662,6 +4166,11 @@ def create_gee_dataset(
         layer_id = source_layer.id if source_layer else None
         feature_suffix = gee_studio.validate_feature_suffix(request.feature_suffix)
         label_property = gee_studio.validate_property_name(request.label_property)
+        source_id_property = (
+            gee_studio.validate_property_name(request.source_id_property)
+            if request.include_spatial_metadata and request.source_id_property
+            else None
+        )
         positive_label = request.positive_label.strip()
         if not positive_label:
             raise gee_studio.GeeStudioError("GEE_LABEL_INVALID", "Indica el valor que identifica la clase positiva.")
@@ -3682,6 +4191,8 @@ def create_gee_dataset(
         "points_per_feature": request.points_per_feature,
         "label_property": label_property,
         "positive_label": positive_label,
+        "include_spatial_metadata": request.include_spatial_metadata,
+        "source_id_property": source_id_property,
         "credential_mode": request.credential_mode,
         "download_mode": "getDownloadURL",
         "stage": "En cola",
@@ -3715,6 +4226,8 @@ def create_gee_dataset(
         credential_mode=request.credential_mode,
         output_path=str(output_path),
         feature_contract=request.feature_contract,
+        include_spatial_metadata=request.include_spatial_metadata,
+        source_id_property=source_id_property,
     )
     return job
 
@@ -3738,6 +4251,9 @@ async def upload_layer(
     safe_filename = SAFE_NAME.sub("_", filename) or f"layer{suffix}"
     upload_path = layer_dir / f"{layer_id}_{safe_filename}"
     storage_path = upload_path
+    stack_sidecar_path: Path | None = None
+    stack_info: dict | None = None
+    storage_digest: str | None = None
     digest = hashlib.sha256()
     size = 0
     try:
@@ -3751,19 +4267,32 @@ async def upload_layer(
 
         if suffix == ".zip":
             try:
-                payload = _shapefile_zip_to_geojson(upload_path)
-                geojson_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                storage_path = upload_path.with_suffix(".geojson")
-                storage_path.write_bytes(geojson_bytes)
-                digest = hashlib.sha256(geojson_bytes)
-                size = len(geojson_bytes)
-                upload_path.unlink(missing_ok=True)
+                tessera_stack = _extract_tessera_stack_zip(upload_path, layer_dir=layer_dir, layer_id=layer_id)
+                if tessera_stack is not None:
+                    storage_path, stack_sidecar_path, sidecar, storage_digest, size = tessera_stack
+                    stack_info = {
+                        "format": sidecar["format"],
+                        "feature_contract": sidecar["feature_contract"],
+                        "embedding_identity": sidecar["embedding_identity"],
+                        "sidecar_sha256": hashlib.sha256(stack_sidecar_path.read_bytes()).hexdigest(),
+                    }
+                    upload_path.unlink(missing_ok=True)
+                else:
+                    payload = _shapefile_zip_to_geojson(upload_path)
+                    geojson_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    storage_path = upload_path.with_suffix(".geojson")
+                    storage_path.write_bytes(geojson_bytes)
+                    digest = hashlib.sha256(geojson_bytes)
+                    size = len(geojson_bytes)
+                    upload_path.unlink(missing_ok=True)
             except HTTPException:
                 raise
             except Exception as exc:
-                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Shapefile ZIP inválido: {exc}") from exc
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Paquete ZIP inválido: {exc}") from exc
 
-        layer_type = "vector" if suffix in {".geojson", ".json", ".zip"} else "raster"
+        layer_type = "raster" if stack_info is not None else (
+            "vector" if suffix in {".geojson", ".json", ".zip"} else "raster"
+        )
         if layer_type == "vector":
             try:
                 payload = json.loads(storage_path.read_text(encoding="utf-8"))
@@ -3795,9 +4324,12 @@ async def upload_layer(
         else:
             try:
                 metadata, preview_path = _normalize_raster_metadata(storage_path)
+                if stack_info is not None:
+                    metadata["tessera_inference_stack"] = stack_info
             except Exception as exc:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"GeoTIFF inválido o ilegible: {exc}") from exc
 
+        artifact_checksum = storage_digest or digest.hexdigest()
         artifact_id = uuid.uuid4().hex
         db.add(StudioArtifact(
             id=artifact_id,
@@ -3806,7 +4338,7 @@ async def upload_layer(
             artifact_type="source_layer",
             storage_path=str(storage_path),
             mime_type="application/geo+json" if layer_type == "vector" else "image/tiff",
-            checksum_sha256=digest.hexdigest(),
+            checksum_sha256=artifact_checksum,
             size_bytes=size,
             artifact_metadata=metadata,
         ))
@@ -3819,7 +4351,7 @@ async def upload_layer(
             source_filename=filename,
             storage_path=str(storage_path),
             preview_path=preview_path,
-            checksum_sha256=digest.hexdigest(),
+            checksum_sha256=artifact_checksum,
             size_bytes=size,
             layer_metadata=metadata,
         )
@@ -3829,11 +4361,15 @@ async def upload_layer(
         return _layer_view(layer)
     except HTTPException:
         storage_path.unlink(missing_ok=True)
+        if stack_sidecar_path is not None:
+            stack_sidecar_path.unlink(missing_ok=True)
         if upload_path != storage_path:
             upload_path.unlink(missing_ok=True)
         raise
     except Exception:
         storage_path.unlink(missing_ok=True)
+        if stack_sidecar_path is not None:
+            stack_sidecar_path.unlink(missing_ok=True)
         if upload_path != storage_path:
             upload_path.unlink(missing_ok=True)
         raise
@@ -4084,6 +4620,9 @@ def _delete_layers_for_user(db: Session, layer_ids: list[int], user: StudioUser)
         prediction_reference = db.query(StudioPrediction.id).filter(StudioPrediction.model_artifact_id == artifact_id).first()
         if not other_layer and not experiment_reference and not prediction_reference:
             paths_to_delete.add(artifact.storage_path)
+            stack_metadata = (artifact.artifact_metadata or {}).get("tessera_inference_stack")
+            if isinstance(stack_metadata, dict) and stack_metadata.get("format") == "geocropai-cherry-tessera-inference-stack":
+                paths_to_delete.add(f"{artifact.storage_path}.tessera.json")
             if any(layer.artifact_id == artifact_id and (layer.layer_metadata or {}).get("mosaic_source") == "gee_drive_tiles" for layer in layers):
                 candidate = Path(artifact.storage_path)
                 raster_dir = candidate.parent
@@ -4346,7 +4885,19 @@ def create_prediction(
     if model_artifact is None or not Path(model_artifact.storage_path).is_file():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="El checkpoint del modelo no está disponible")
 
-    compatibility = _validate_prediction_raster(Path(input_layer.storage_path), Path(model_artifact.storage_path))
+    from src.models.registry import load_model
+    from src.models.feature_contracts import COMBINED_FEATURE_CONTRACTS, validate_tessera_dataset_manifest
+
+    model = load_model(Path(model_artifact.storage_path))
+    if getattr(model, "feature_contract", None) in COMBINED_FEATURE_CONTRACTS:
+        metadata = getattr(model, "feature_contract_metadata", None)
+        try:
+            validate_tessera_dataset_manifest(metadata.get("dataset_manifest") if isinstance(metadata, dict) else None)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail={"code": "TESSERA_MODEL_MANIFEST_INVALID", "message": str(exc)}) from exc
+        compatibility = {"classification_mode": getattr(model, "classification_mode", "binary"), "aliases": {}, "scale_check": "pending"}
+    else:
+        compatibility = _validate_prediction_raster(Path(input_layer.storage_path), Path(model_artifact.storage_path))
     classification_mode = compatibility.get("classification_mode", "binary")
     if classification_mode == "multiclass" and request.threshold is not None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="La clasificación multiclase no utiliza un umbral binario.")
@@ -4626,3 +5177,79 @@ def layer_preview(
             logger.exception("No se pudo generar la composición RGB de la capa %s", layer_id)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No se pudo renderizar la composición RGB solicitada.") from exc
     return FileResponse(layer.preview_path, media_type="image/png")
+
+
+
+@lru_cache(maxsize=64)
+def _raster_tile_stretch(path: str, modified_ns: int, bands: tuple[int, ...]) -> tuple[tuple[float, float], ...]:
+    """Use one stretch per layer and composition so neighboring tiles match."""
+    from rasterio.enums import Resampling
+
+    with rasterio.open(path) as dataset:
+        sample = dataset.read(
+            list(bands), out_shape=(len(bands), min(dataset.height, 512), min(dataset.width, 512)),
+            masked=True, resampling=Resampling.bilinear,
+        )
+    limits = []
+    for channel in sample:
+        valid = channel.compressed()
+        valid = valid[np.isfinite(valid)]
+        low, high = np.percentile(valid, [2, 98]) if valid.size else (0.0, 1.0)
+        limits.append((float(low), float(high)))
+    return tuple(limits)
+
+
+@router.get("/layers/{layer_id}/tiles/{zoom}/{tile_x}/{tile_y}")
+def layer_raster_tile(
+    layer_id: int,
+    zoom: int,
+    tile_x: int,
+    tile_y: int,
+    bands: str = Query(default="", max_length=80),
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    layer = _layer_for_user(db, layer_id, user)
+    if layer.layer_type != "raster" or not -12 <= zoom <= 5:
+        raise HTTPException(status_code=422, detail="Tesela raster inválida")
+    if tile_x < 0 or tile_y < 0:
+        return Response(status_code=204)
+    try:
+        selected = tuple(int(value.strip()) for value in bands.split(",")) if bands else ()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Bandas inválidas") from exc
+    from PIL import Image
+    from rasterio.enums import Resampling
+
+    try:
+        with rasterio.open(layer.storage_path) as dataset:
+            if not selected:
+                selected = tuple(_default_preview_band_indexes(dataset))
+            if len(selected) not in (1, 3) or any(band_index < 1 or band_index > dataset.count for band_index in selected):
+                raise HTTPException(status_code=422, detail="Selecciona una o tres bandas RGB válidas")
+            span = 256 * (2.0 ** -zoom)
+            left, top = tile_x * span, tile_y * span
+            if left >= dataset.width or top >= dataset.height:
+                return Response(status_code=204)
+            pixels = dataset.read(
+                list(selected), window=Window(left, top, span, span),
+                out_shape=(len(selected), 256, 256), masked=True,
+                boundless=True, resampling=Resampling.bilinear,
+            )
+            source_mtime = Path(layer.storage_path).stat().st_mtime_ns
+        stretch = _raster_tile_stretch(layer.storage_path, source_mtime, selected)
+        channels = []
+        for channel, (low, high) in zip(pixels, stretch):
+            values = np.nan_to_num(channel.astype("float32").filled(low), nan=low, posinf=high, neginf=low)
+            channels.append(np.asarray(np.clip((values - low) / max(high - low, 1e-9) * 255, 0, 255), dtype="uint8"))
+        mask = np.any(np.ma.getmaskarray(pixels), axis=0)
+        rgb = np.stack(channels if len(channels) == 3 else channels * 3, axis=-1)
+        rgba = np.dstack((rgb, np.where(mask, 0, 255).astype("uint8")))
+        buffer = io.BytesIO()
+        Image.fromarray(rgba, mode="RGBA").save(buffer, format="PNG")
+        return Response(content=buffer.getvalue(), media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("No se pudo generar la tesela de la capa %s", layer_id)
+        raise HTTPException(status_code=422, detail="No se pudo renderizar la tesela raster") from exc

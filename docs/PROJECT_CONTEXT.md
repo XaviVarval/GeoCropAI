@@ -59,6 +59,6 @@ fuentes de usuario, referencias de evaluación o semillas del bootstrap.
 La única carpeta física de archivo es `legacy/`; contiene el código retirado,
 respaldos, cachés, historiales y manuales previos. Compose lee sus checkpoints
 como semilla opcional y monta el paquete Python para compatibilidad de pruebas
-en solo lectura. Bóveda GeocropAI/ es material de conocimiento del usuario.
+en solo lectura. `../GeoCrop_Boveda/` es la bóveda vigente de conocimiento del usuario.
 La clasificación completa está en [PROJECT_MAP.md](PROJECT_MAP.md) y
 [ROOT_INVENTORY.md](ROOT_INVENTORY.md).

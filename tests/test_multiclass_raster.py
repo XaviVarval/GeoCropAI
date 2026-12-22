@@ -69,7 +69,7 @@ def test_outputs_order_nodata_names_and_reprojection(tmp_path):
         np.testing.assert_allclose(conf.read(1), np.where(data == -9999, -9999, 0.8))
         assert classes.nodata == 65535 and classes.dtypes == ("uint16",)
         assert conf.nodata == -9999 and conf.dtypes == ("float32",)
-        geojson = json.loads(result["vector_path"].read_text())
+        geojson = json.loads(result["vector_path"].read_text(encoding="utf-8"))
         features = geojson["features"]
         assert result["polygon_count"] == len(features)
         assert {f["properties"]["class_label"] for f in features} == set(result["classes"])
@@ -143,7 +143,7 @@ def test_all_nodata_never_predicts_and_has_empty_vector(tmp_path):
     assert result["pixels_by_row"] == [{}, {}, {}]
     assert result["valid_pixels"] == result["polygon_count"] == 0
     assert result["invalid_pixels"] == 4
-    assert json.loads(result["vector_path"].read_text())["features"] == []
+    assert json.loads(result["vector_path"].read_text(encoding="utf-8"))["features"] == []
 
 
 def test_more_than_254_classes_and_ties(tmp_path):
@@ -160,7 +160,7 @@ def test_more_than_254_classes_and_ties(tmp_path):
     assert result["class_counts"][256] == 1
     with rasterio.open(result["classes_path"]) as raster:
         assert raster.read(1)[0, 0] == 256
-    feature = json.loads(result["vector_path"].read_text())["features"][0]
+    feature = json.loads(result["vector_path"].read_text(encoding="utf-8"))["features"][0]
     assert feature["properties"] == {"class_id": 256, "class_label": "clase 256"}
 
 

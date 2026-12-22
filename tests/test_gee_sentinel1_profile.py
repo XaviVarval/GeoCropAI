@@ -213,6 +213,8 @@ def test_dataset_timeout_explains_interactive_limit(monkeypatch, tmp_path):
 
 def test_large_dataset_batches_preserve_original_polygon_ids_and_csv(monkeypatch, tmp_path):
     import csv
+    monkeypatch.setattr(gee_studio, "MAX_DOWNLOAD_BYTES", 1)
+    monkeypatch.setattr(gee_studio, "MAX_DATASET_BYTES", 1024)
     image, _, build, source, ee, _ = setup_studio(monkeypatch, RADAR)
     source.size.return_value.getInfo.return_value = 1201
     source.filter.return_value.size.return_value.getInfo.return_value = 1201
@@ -244,6 +246,27 @@ def test_large_dataset_batches_preserve_original_polygon_ids_and_csv(monkeypatch
     with target.open(encoding="utf-8", newline="") as stream:
         assert list(csv.reader(stream)) == [["polygon_id", "especie_original"], ["0", "cerezo, rojo"],
                                             ["500", "cerezo\nblanco"], ["1000", "CEREZO"]]
+
+
+def test_dataset_batch_enforces_its_separate_size_limit(monkeypatch):
+    import tempfile
+    monkeypatch.setattr(gee_studio, "MAX_DOWNLOAD_BYTES", 1)
+    monkeypatch.setattr(gee_studio, "MAX_DATASET_BYTES", 4)
+    response = MagicMock()
+    response.headers = {"content-length": "5"}
+    response.__enter__.return_value = response
+    monkeypatch.setattr(gee_studio.httpx, "stream", lambda *args, **kwargs: response)
+    samples = MagicMock()
+    samples.getDownloadURL.return_value = "https://example.test/data.csv"
+
+    with tempfile.TemporaryFile(mode="w+b") as part:
+        with pytest.raises(gee_studio.GeeStudioError) as error:
+            gee_studio._download_dataset_part(
+                samples, ["clase"], "dataset", part,
+                downloaded_bytes=0, cancel_check=None,
+            )
+
+    assert error.value.code == "GEE_DOWNLOAD_TOO_LARGE"
 
 
 def test_large_dataset_removes_incomplete_output_on_cancel(monkeypatch, tmp_path):

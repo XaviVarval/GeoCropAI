@@ -24,13 +24,14 @@ export type Layer = {
 };
 export type ClassificationMode = "binary" | "multiclass";
 export type GeeFeatureContract = "cerezo_sentinel2_50_v1" | "cerezo_sentinel2_sentinel1_60_v1";
+export type CherryFeatureContract = GeeFeatureContract | "cerezo_sentinel2_50_tessera_128_v1" | "cerezo_sentinel2_sentinel1_60_tessera_128_v1";
 export type Dataset = {
   id: number;
   project_id: number;
   name: string;
   size_bytes: number;
   checksum_sha256: string;
-  schema: { columns?: (string | { name: string })[]; column_count?: number; row_count_sample?: number; feature_count?: number; target_column?: string | null; numeric_features?: string[]; class_distribution?: Record<string, number>; source_label_distribution?: Record<string, number>; group_column?: string | null; group_count_sample?: number; grouped_validation_ready?: boolean; profile_sampled?: boolean };
+  schema: { columns?: (string | { name: string })[]; column_count?: number; row_count_sample?: number; feature_count?: number; target_column?: string | null; numeric_features?: string[]; class_distribution?: Record<string, number>; source_label_distribution?: Record<string, number>; group_column?: string | null; group_count_sample?: number; grouped_validation_ready?: boolean; profile_sampled?: boolean; feature_contract?: CherryFeatureContract | null; base_feature_contract?: GeeFeatureContract | null; tessera_manifest?: Record<string, unknown> };
   created_at: string;
 };
 export type Algorithm = { id: string; display_name: string; available: boolean; reason?: string | null; capabilities: string[] };
@@ -40,6 +41,7 @@ export type Experiment = {
   dataset_id: number;
   job_id: string;
   algorithm_id: string;
+  display_name: string;
   status: "queued" | "running" | "succeeded" | "failed" | string;
   parameters: Record<string, unknown>;
   metrics: { accuracy?: number | null; f1_score?: number | null; roc_auc?: number | null; [key: string]: unknown };
@@ -212,6 +214,12 @@ export function uploadMosaic(token: string, projectId: number, file: File) {
 export function listDatasets(token: string, projectId: number) {
   return request<Dataset[]>(`/api/v1/projects/${projectId}/datasets`, {}, token);
 }
+export function renameDataset(token: string, projectId: number, datasetId: number, name: string) {
+  return request<Dataset>(`/api/v1/projects/${projectId}/datasets/${datasetId}`, { method: "PATCH", body: JSON.stringify({ name }) }, token);
+}
+export function renameExperimentModel(token: string, projectId: number, experimentId: string, name: string) {
+  return request<Experiment>(`/api/v1/projects/${projectId}/experiments/${experimentId}`, { method: "PATCH", body: JSON.stringify({ name }) }, token);
+}
 export async function downloadDataset(token: string, projectId: number, datasetId: number) {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -238,6 +246,11 @@ export function uploadDataset(token: string, projectId: number, file: File, targ
   if (targetColumn?.trim()) data.append("target_column", targetColumn.trim());
   return request<Dataset>(`/api/v1/projects/${projectId}/datasets`, { method: "POST", body: data }, token);
 }
+export function uploadTesseraDatasetPackage(token: string, projectId: number, file: File) {
+  const data = new FormData();
+  data.append("file", file);
+  return request<Dataset>(`/api/v1/projects/${projectId}/datasets/tessera-package`, { method: "POST", body: data }, token);
+}
 export function listAlgorithms(token: string) {
   return request<Algorithm[]>("/api/v1/ml/algorithms", {}, token);
 }
@@ -258,7 +271,7 @@ export function uploadModelArtifact(token: string, projectId: number, file: File
 export function deleteImportedModel(token: string, projectId: number, artifactId: string) {
   return request<void>(`/api/v1/projects/${projectId}/model-artifacts/${artifactId}`, { method: "DELETE" }, token);
 }
-export function createTraining(token: string, projectId: number, payload: { dataset_id: number; algorithm_id: string; classification_mode?: ClassificationMode; target_column?: string; selected_classes?: string[]; test_size: number; auto_tune?: boolean; cv_folds?: number; search_iterations?: number; optimize_threshold?: boolean; tuning_metric?: string; hyperparams: Record<string, unknown> }) {
+export function createTraining(token: string, projectId: number, payload: { dataset_id: number; algorithm_id: string; classification_mode?: ClassificationMode; feature_mode?: "sentinel_only" | "sentinel_plus_tessera"; base_feature_contract?: GeeFeatureContract; target_column?: string; selected_classes?: string[]; test_size: number; auto_tune?: boolean; cv_folds?: number; search_iterations?: number; optimize_threshold?: boolean; tuning_metric?: string; hyperparams: Record<string, unknown> }) {
   return request<Experiment>(`/api/v1/projects/${projectId}/training`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
 export function getExperiment(token: string, experimentId: string) {
@@ -357,7 +370,7 @@ export function createGeeStack(token: string, projectId: number, payload: { asse
 export function createGeeDriveExport(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; reference_year: number; export_mode: "automatic" | "single_file"; buffer_m: number; feature_contract?: GeeFeatureContract; feature_suffix?: string; cloud_filter?: number; scale?: number }, idempotencyKey: string) {
   return request<Job>(`/api/v1/projects/${projectId}/gee/drive/exports`, { method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload) }, token);
 }
-export function createGeeDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; reference_year: number; feature_suffix: string; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; feature_contract?: GeeFeatureContract }) {
+export function createGeeDataset(token: string, projectId: number, payload: { asset_id?: string; layer_id?: number; reference_year: number; feature_suffix: string; cloud_filter: number; scale: number; points_per_feature: number; label_property: string; positive_label: string; credential_mode: GeeCredentialMode; feature_contract?: GeeFeatureContract; include_spatial_metadata?: boolean; source_id_property?: string }) {
   return request<Job>(`/api/v1/projects/${projectId}/gee/dataset`, { method: "POST", body: JSON.stringify(payload) }, token);
 }
 export function layerUrl(layer: Layer, preview = false, bands?: number[]) {

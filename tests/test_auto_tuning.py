@@ -9,7 +9,7 @@ from sklearn.model_selection import train_test_split
 
 from src.models.registry import available_model_types, create_model, load_model
 from src.models.train import train_model
-from src.models.tuning import metrics_at_threshold, run_auto_tuning
+from src.models.tuning import metrics_at_threshold, optimize_calibration_threshold, run_auto_tuning
 from src.models import tuning as tuning_module
 from src.models import train as train_module
 from src.models.splitting import stratified_group_holdout_indices
@@ -20,6 +20,31 @@ def _sample_matrix(seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
     X = rng.normal(size=(120, 5)).astype("float32")
     y = ((X[:, 0] + 0.75 * X[:, 1] - 0.35 * X[:, 2] + rng.normal(0, 0.6, 120)) > 0).astype("int8")
     return X, y
+
+
+def test_threshold_calibration_can_optimize_mean_group_probability() -> None:
+    class ProbabilityEstimator:
+        classes_ = np.asarray([0, 1])
+
+        @staticmethod
+        def predict_proba(values):
+            positive = values[:, 0]
+            return np.column_stack((1.0 - positive, positive))
+
+    labels = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype="uint8")
+    probabilities = np.asarray([0.1, 0.2, 0.2, 0.3, 0.6, 0.7, 0.7, 0.9], dtype="float64")
+    groups = np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"])
+
+    _, metadata = optimize_calibration_threshold(
+        ProbabilityEstimator(),
+        probabilities.reshape(-1, 1),
+        labels,
+        groups=groups,
+    )
+
+    assert metadata["calibration_samples"] == 8
+    assert metadata["calibration_units"] == 4
+    assert metadata["selection_unit"] == "group_mean_probability"
 
 
 @pytest.mark.parametrize("model_type", available_model_types())

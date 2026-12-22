@@ -1,3 +1,6 @@
+FROM python:3.12-slim AS tessera-runtime
+RUN pip install --no-cache-dir geotessera==0.11.1 rasterio==1.4.3
+
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
@@ -48,6 +51,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Paquetes Python ya compilados en la etapa "builder" (mismo tag base
 # python:3.11-slim en ambas etapas ⇒ mismo layout de /usr/local, misma ABI).
 COPY --from=builder /install /usr/local
+COPY --from=tessera-runtime /usr/local /opt/tessera-python
+ENV GEOCROPAI_TESSERA_PYTHON=/opt/tessera-python/bin/python3.12
 
 # ── Código fuente ────────────────────────────────────────────────────────────
 COPY . .

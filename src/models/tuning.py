@@ -31,6 +31,8 @@ from sklearn.model_selection import (
     cross_validate,
 )
 
+from src.models.reporting import aggregate_group_probabilities
+
 from src.models.base import resolve_n_jobs
 from src.models.registry import create_model
 from src.models.splitting import groups_per_class
@@ -443,6 +445,7 @@ def optimize_calibration_threshold(
     *,
     optimization_metric: str = "f1",
     calibration_metadata: dict[str, Any] | None = None,
+    groups: Any | None = None,
 ) -> tuple[float, dict[str, Any]]:
     """Choose a threshold for the fitted estimator on previously reserved data."""
     labels = np.asarray(getattr(estimator, "classes_", []))
@@ -450,6 +453,17 @@ def optimize_calibration_threshold(
     if positive_index.size != 1:
         raise ValueError("El estimador no contiene exactamente una clase positiva 1.")
     probabilities = estimator.predict_proba(X_calibration)[:, positive_index[0]]
+    labels_for_threshold = np.asarray(y_calibration)
+    selection_unit = "sample"
+    calibration_units = int(len(labels_for_threshold))
+    if groups is not None:
+        labels_for_threshold, probabilities, _group_sizes = aggregate_group_probabilities(
+            labels_for_threshold,
+            np.asarray(probabilities, dtype="float64"),
+            groups,
+        )
+        selection_unit = "group_mean_probability"
+        calibration_units = int(len(labels_for_threshold))
 
     optimizer = ThresholdOptimizer(
         threshold_min=0.05,
@@ -457,10 +471,12 @@ def optimize_calibration_threshold(
         threshold_step=0.01,
         optimization_metric=optimization_metric,
     )
-    result = optimizer.optimize(y_calibration, probabilities)
+    result = optimizer.optimize(labels_for_threshold, probabilities)
     return float(result.best_threshold), {
         "enabled": True,
         "calibration_samples": int(len(y_calibration)),
+        "calibration_units": calibration_units,
+        "selection_unit": selection_unit,
         "optimization_metric": optimization_metric,
         "best_metrics": _json_safe(result.best_metrics),
         "evaluations_count": int(result.evaluations_count),

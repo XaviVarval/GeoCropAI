@@ -14,6 +14,7 @@ pero la API pública ahora usa ``Export.image.toDrive`` para imágenes grandes.
 from __future__ import annotations
 
 import contextlib
+import copy
 import csv
 import hashlib
 import io
@@ -47,9 +48,11 @@ FEATURE_SUFFIX_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 PROPERTY_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 MAX_CREDENTIAL_BYTES = 128 * 1024
 MAX_DOWNLOAD_BYTES = int(os.environ.get("GEOCROPAI_MAX_GEE_DOWNLOAD_BYTES", str(32 * 1024 * 1024)))
+MAX_DATASET_BYTES = int(os.environ.get("GEOCROPAI_MAX_DATASET_BYTES", str(300 * 1024 * 1024)))
 DOWNLOAD_TIMEOUT_SECONDS = float(os.environ.get("GEOCROPAI_GEE_DOWNLOAD_TIMEOUT", "900"))
 DATASET_POLYGONS_PER_BATCH = 500
 DATASET_DOWNLOAD_ATTEMPTS = 4
+SOURCE_POLYGON_ID_PROPERTY = "geocrop_source_polygon_id"
 
 class GeeStudioError(RuntimeError):
     """Error controlado de integración GEE que puede mostrarse al usuario."""
@@ -92,12 +95,12 @@ def _download_dataset_part(samples, selectors, filename: str, part, *, downloade
             with httpx.stream("GET", url, follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
                 response.raise_for_status()
                 declared_size = int(response.headers.get("content-length") or 0)
-                if downloaded_bytes + declared_size > MAX_DOWNLOAD_BYTES:
+                if downloaded_bytes + declared_size > MAX_DATASET_BYTES:
                     raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
                 for chunk in response.iter_bytes(1024 * 1024):
                     _check_cancelled(cancel_check)
                     size += len(chunk)
-                    if downloaded_bytes + size > MAX_DOWNLOAD_BYTES:
+                    if downloaded_bytes + size > MAX_DATASET_BYTES:
                         raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
                     part.write(chunk)
             return size
@@ -202,6 +205,75 @@ def validate_property_name(value: str) -> str:
     if not PROPERTY_NAME_PATTERN.fullmatch(name):
         raise GeeStudioError("GEE_PROPERTY_INVALID", "El nombre del campo de clase no tiene un formato válido.")
     return name
+
+
+def _validate_source_id_values(values: list, *, strict_padding: bool = False) -> list[str]:
+    """Reject IDs that cannot produce an unambiguous stable sample key."""
+    normalized: list[str] = []
+    for value in values:
+        if value is None:
+            raise GeeStudioError("GEE_SOURCE_ID_MISSING", "El campo ID estable contiene valores vacíos.")
+        source_id = str(value).strip()
+        if not source_id:
+            raise GeeStudioError("GEE_SOURCE_ID_MISSING", "El campo ID estable contiene valores vacíos.")
+        if strict_padding and source_id != str(value):
+            raise GeeStudioError(
+                "GEE_SOURCE_ID_INVALID",
+                "El campo ID estable contiene espacios al inicio o al final; normalízalo antes de exportar.",
+            )
+        normalized.append(source_id)
+    if len(set(normalized)) != len(normalized):
+        raise GeeStudioError("GEE_SOURCE_ID_DUPLICATE", "El campo ID estable debe ser único después de normalizarlo.")
+    return normalized
+
+
+def _validate_asset_source_ids(values: list, expected_count: int, property_name: str) -> list[str]:
+    if not isinstance(values, list) or len(values) != int(expected_count):
+        raise GeeStudioError(
+            "GEE_SOURCE_ID_MISSING",
+            f"El campo ID '{property_name}' debe identificar cada uno de los {expected_count} polígonos.",
+        )
+    return _validate_source_id_values(values, strict_padding=True)
+
+
+def _prepare_geojson_source_ids(
+    source_geojson: dict,
+    source_id_property: str | None = None,
+) -> tuple[dict, str]:
+    """Add durable source polygon IDs to a local GeoJSON collection."""
+    prepared = copy.deepcopy(source_geojson)
+    if prepared.get("type") == "FeatureCollection":
+        features = prepared.get("features")
+    elif prepared.get("type") == "Feature":
+        features = [prepared]
+    else:
+        raise GeeStudioError("GEE_LAYER_INVALID", "La capa no contiene entidades GeoJSON válidas.")
+    if not isinstance(features, list) or not features:
+        raise GeeStudioError("GEE_LAYER_EMPTY", "La capa vectorial no contiene entidades para identificar.")
+
+    property_name = validate_property_name(source_id_property) if source_id_property else None
+    strategy = f"property:{property_name}" if property_name else "geometry_sha256"
+    identifiers: list[str] = []
+    for feature in features:
+        if not isinstance(feature, dict) or not isinstance(feature.get("geometry"), dict):
+            raise GeeStudioError("GEE_LAYER_INVALID", "Cada entidad necesita una geometría GeoJSON para generar su ID estable.")
+        properties = feature.setdefault("properties", {})
+        if not isinstance(properties, dict):
+            raise GeeStudioError("GEE_LAYER_INVALID", "Las propiedades GeoJSON deben ser un objeto.")
+        if property_name:
+            raw_value = properties.get(property_name)
+            if raw_value is None or not str(raw_value).strip():
+                raise GeeStudioError("GEE_SOURCE_ID_MISSING", f"El campo ID '{property_name}' está vacío en una entidad.")
+            source_id = str(raw_value).strip()
+        else:
+            geometry_bytes = json.dumps(
+                feature["geometry"], sort_keys=True, ensure_ascii=True, separators=(",", ":"),
+            ).encode("utf-8")
+            source_id = f"geom_{hashlib.sha256(geometry_bytes).hexdigest()}"
+        identifiers.append(source_id)
+        properties[SOURCE_POLYGON_ID_PROPERTY] = source_id
+    _validate_source_id_values(identifiers)
+    return prepared, strategy
 
 
 def _feature_collection_source(ee_module, asset_id: str | None, source_geojson: dict | None, service_account_email: str | None):
@@ -701,6 +773,8 @@ def download_training_dataset(
     cancel_check: Callable[[], bool] | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
     feature_contract: str = SENTINEL2_FEATURE_CONTRACT,
+    include_spatial_metadata: bool = False,
+    source_id_property: str | None = None,
 ) -> dict:
     """Muestrea un CSV; la escala no fija el CRS ni la cuadrícula del raster Drive."""
 
@@ -714,6 +788,11 @@ def download_training_dataset(
     if not 2015 <= int(reference_year) <= 2100:
         raise GeeStudioError("GEE_YEAR_INVALID", "El año de referencia está fuera de rango.")
     expected_count = _contract_band_count(feature_contract)
+    include_spatial_metadata = bool(include_spatial_metadata)
+    source_id_property = validate_property_name(source_id_property) if source_id_property else None
+    source_id_strategy = "not_included"
+    if include_spatial_metadata and source_geojson is not None:
+        source_geojson, source_id_strategy = _prepare_geojson_source_ids(source_geojson, source_id_property)
     with gee_operation_lock():
         _check_cancelled(cancel_check)
         initialize(connection)
@@ -733,6 +812,21 @@ def download_training_dataset(
             source_count_value = int(source_count.getInfo() or 0)
             if not source_count_value:
                 raise GeeStudioError("GEE_LAYER_EMPTY", "La capa vectorial no contiene entidades para muestrear.")
+            if include_spatial_metadata and asset_id is not None:
+                if source_id_property:
+                    first_properties = ee.Feature(collection.first()).propertyNames()
+                    if not first_properties.contains(source_id_property).getInfo():
+                        raise GeeStudioError(
+                            "GEE_SOURCE_ID_MISSING",
+                            f"El asset no contiene el campo ID '{source_id_property}'.",
+                        )
+                    source_id_values = collection.aggregate_array(source_id_property).getInfo() or []
+                    _validate_asset_source_ids(source_id_values, source_count_value, source_id_property)
+                    source_id_strategy = f"property:{source_id_property}"
+                else:
+                    source_id_values = collection.aggregate_array("system:index").getInfo() or []
+                    _validate_asset_source_ids(source_id_values, source_count_value, "system:index")
+                    source_id_strategy = "earth_engine_system_index"
             _check_cancelled(cancel_check)
             if not ee.Feature(collection.first()).propertyNames().contains(label_property).getInfo():
                 raise GeeStudioError(
@@ -762,12 +856,21 @@ def download_training_dataset(
                 feature = ee.Feature(source_features.get(index))
                 original_label = ee.String(feature.get(label_property))
                 clase = ee.Algorithms.If(original_label.compareTo(positive_label).eq(0), 1, 0)
-                return (
+                tagged = (
                     feature
                     .set("clase", clase)
                     .set("especie_original", original_label)
                     .set("polygon_id", ee.Number(index))
                 )
+                if include_spatial_metadata:
+                    if source_geojson is not None:
+                        source_id = feature.get(SOURCE_POLYGON_ID_PROPERTY)
+                    elif source_id_property:
+                        source_id = feature.get(source_id_property)
+                    else:
+                        source_id = feature.id()
+                    tagged = tagged.set("source_polygon_id", ee.String(source_id))
+                return tagged
 
             def random_points(feature):
                 points = ee.FeatureCollection.randomPoints(
@@ -775,11 +878,30 @@ def download_training_dataset(
                     points=int(points_per_feature),
                     seed=42,
                 )
-                return points.map(
-                    lambda point: point.copyProperties(
-                        feature, ["clase", "especie_original", "polygon_id"]
+
+                def attach_properties(point):
+                    copied = ee.Feature(point).copyProperties(
+                        feature,
+                        ["clase", "especie_original", "polygon_id"]
+                        + (["source_polygon_id"] if include_spatial_metadata else []),
                     )
-                )
+                    if not include_spatial_metadata:
+                        return copied
+                    coordinates = copied.geometry().transform("EPSG:4326", 1).coordinates()
+                    longitude = ee.Number(coordinates.get(0))
+                    latitude = ee.Number(coordinates.get(1))
+                    stable_sample_id = (
+                        ee.String(feature.get("source_polygon_id"))
+                        .cat("|").cat(longitude.format("%.10f"))
+                        .cat("|").cat(latitude.format("%.10f"))
+                    )
+                    return copied.set({
+                        "sample_id": stable_sample_id,
+                        "longitude": longitude,
+                        "latitude": latitude,
+                    })
+
+                return points.map(attach_properties)
 
             output_path.parent.mkdir(parents=True, exist_ok=True)
             batch_count = (source_count_value + DATASET_POLYGONS_PER_BATCH - 1) // DATASET_POLYGONS_PER_BATCH
@@ -805,10 +927,13 @@ def download_training_dataset(
                         raise GeeStudioError("GEE_STACK_INVALID", "Las bandas generadas cambiaron entre lotes.")
                     feature_names = batch_features
                     points = labeled.map(random_points).flatten()
+                    sample_properties = ["clase", "especie_original", "polygon_id"]
+                    if include_spatial_metadata:
+                        sample_properties.extend(["source_polygon_id", "sample_id", "longitude", "latitude"])
                     samples = stack.sampleRegions(collection=points,
-                        properties=["clase", "especie_original", "polygon_id"], scale=int(scale),
+                        properties=sample_properties, scale=int(scale),
                         geometries=False, tileScale=8)
-                    selectors = feature_names + ["clase", "especie_original", "polygon_id"]
+                    selectors = feature_names + sample_properties
                     _check_cancelled(cancel_check)
                     if progress_callback is not None:
                         progress_callback(batch, batch_count)
@@ -829,7 +954,7 @@ def download_training_dataset(
                                 writer.writerow(row)
                     _check_cancelled(cancel_check)
                     target.flush()
-                    if output_path.stat().st_size > MAX_DOWNLOAD_BYTES:
+                    if output_path.stat().st_size > MAX_DATASET_BYTES:
                         raise GeeStudioError("GEE_DOWNLOAD_TOO_LARGE", "El dataset supera el límite local configurado.")
                     if progress_callback is not None:
                         progress_callback(batch + 1, batch_count)
@@ -849,6 +974,12 @@ def download_training_dataset(
                     "cloud_filter_percent": float(cloud_filter),
                     "scale_meters": int(scale),
                     "points_per_feature": int(points_per_feature),
+                    "random_seed": 42,
+                    "include_spatial_metadata": include_spatial_metadata,
+                    "source_id_property": source_id_property,
+                    "source_id_strategy": source_id_strategy,
+                    "sample_id_coordinate_crs": "EPSG:4326" if include_spatial_metadata else None,
+                    "sample_id_coordinate_precision": 10 if include_spatial_metadata else None,
                     "label_property": label_property,
                     "positive_label": positive_label,
                     "source_polygon_label_counts": source_polygon_label_counts,

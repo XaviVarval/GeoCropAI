@@ -1,14 +1,15 @@
 ## Skill discovery
 
-- For nontrivial tasks, search `~/.codex/skills/skill-router/references/skills-index.md` for the task domain and deliverable, then read the complete instructions only for the best-fitting skills.
-- If the index is absent or skills were installed/updated since its timestamp, refresh it with `python ~/.codex/skills/skill-router/scripts/build_index.py`.
-- Treat repeated names as separate installations. Preserve ECC and other existing copies; never overwrite a skill to resolve a duplicate.
+- For nontrivial tasks, search `docs/SKILLS_INDEX.md` for the task domain and deliverable, then read the complete instructions only for the best-fitting skills.
+- If the index is absent or skills were installed/updated since its timestamp, refresh it with `python scripts/build_skills_index.py`.
+- When ECC and another skill have the same name or purpose, use the ECC skill first. Treat repeated names as separate installations; never overwrite one to resolve a duplicate.
+- The active Obsidian context vault is `../GeoCrop_Boveda/`, starting at `00 - Inicio GeoCropAI.md`. Keep decisions and dated findings there after significant project work.
 
 --- project-doc ---
 
 ## graphify
 
-This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+This project has an AST code graph at `graphify-out/graph.json` with cross-file relationships. The current graph was built without community clustering; documentation context lives in `../GeoCrop_Boveda/`.
 
 When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
 

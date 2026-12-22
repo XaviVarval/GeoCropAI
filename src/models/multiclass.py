@@ -13,6 +13,7 @@ from sklearn.model_selection import ParameterSampler, StratifiedGroupKFold
 
 from src.models.registry import MODEL_REGISTRY, create_model
 from src.models.train import NON_FEATURE_COLUMNS, _resolve_hyperparams
+from src.models.feature_contracts import resolve_feature_names
 
 
 # Kept deliberately small; overrides supplied by the caller remain fixed.
@@ -78,6 +79,7 @@ def train_multiclass_model(
     optimize_threshold: bool = True,
     tuning_metric: str = "f1",
     feature_contract: str | None = None,
+    feature_contract_metadata: dict[str, Any] | None = None,
     selected_classes: list[str] | None = None,
     **hyperparams: Any,
 ) -> dict[str, Any]:
@@ -153,8 +155,17 @@ def train_multiclass_model(
                 "polygons": int(support[class_id])}
         for class_id, label in enumerate(class_names)
     }
-    excluded = set(NON_FEATURE_COLUMNS) | {"clase", "especie_original", target_column, "polygon_id"}
-    features = frame.drop(columns=[column for column in frame.columns if column in excluded])
+    selected_feature_names = resolve_feature_names(
+        frame,
+        feature_contract=feature_contract,
+        target_column=target_column,
+        metadata_columns=NON_FEATURE_COLUMNS,
+    )
+    if selected_feature_names is None:
+        excluded = set(NON_FEATURE_COLUMNS) | {"clase", "especie_original", target_column, "polygon_id"}
+        features = frame.drop(columns=[column for column in frame.columns if column in excluded])
+    else:
+        features = frame[selected_feature_names]
     if features.empty or any(not pd.api.types.is_numeric_dtype(features[col]) for col in features):
         raise ValueError("El dataset requiere features numéricas no vacías.")
     X = features.to_numpy(dtype=np.float32)
@@ -195,6 +206,9 @@ def train_multiclass_model(
     model.class_names = class_names
     model.classification_mode = "multiclass"
     model.feature_contract = feature_contract
+    if feature_contract_metadata is not None and not isinstance(feature_contract_metadata, dict):
+        raise ValueError("feature_contract_metadata debe ser un objeto JSON")
+    model.feature_contract_metadata = dict(feature_contract_metadata or {})
     model.selected_classes = selected
     model.class_distribution = class_distribution
     model.tuning_metadata = {"search": tuning}

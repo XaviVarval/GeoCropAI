@@ -1,11 +1,15 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CircleMarker, GeoJSON, ImageOverlay, MapContainer, Pane, Polygon, Polyline, TileLayer, ZoomControl, useMap, useMapEvents } from "react-leaflet";
 import type { LatLngBoundsExpression } from "leaflet";
-import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
-import { ApiError, cancelGeeJob, cancelPrediction, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listUsers, login, logout, register, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type User } from "./api";
+import { Activity, ArrowDown, ArrowUp, Bell, ChevronDown, Cloud, Copy, Database, Eye, EyeOff, FileImage, FolderPlus, GripVertical, Info, KeyRound, Layers3, LogOut, Map as MapIcon, Microscope, MousePointer2, Pencil, Plus, RefreshCw, Ruler, Search, Trash2, Upload, UserRound, X } from "lucide-react";
+import { ApiError, cancelGeeJob, cancelPrediction, completeGeeDriveAuthorization, createGeeDataset, createGeeDriveExport, createModelEvaluation, createPrediction, createProject, createTraining, createUser, deleteDataset, deleteExperiment, deleteImportedModel, deleteLayers, deleteModelEvaluation, deletePrediction, disconnectGeeDrive, downloadDataset, getExperiment, getGeeDriveStatus, getGeeStatus, getJob, getPrediction, inspectGeeAsset, layerUrl, listAlgorithms, listDatasets, listExperiments, listGeeJobs, listImportedModels, listLayers, listModelEvaluations, listPredictions, listProjects, listUsers, login, logout, register, renameDataset, renameExperimentModel, renameLayer, startGeeDriveAuthorization, testGeeConnection, updateUser, uploadDataset, uploadTesseraDatasetPackage, uploadGeeCredentials, uploadLayer, uploadModelArtifact, uploadMosaic, type Algorithm, type ClassificationMode, type Dataset, type Experiment, type GeeAsset, type GeeCredentialMode, type GeeDriveStatus, type GeeFeatureContract, type GeeStatus, type Job, type Layer, type ModelArtifact, type Prediction, type Project, type User } from "./api";
 import GeeOAuthClientSettings from "./GeeOAuthClientSettings";
+import HighQualityRasterViewer from "./HighQualityRasterViewer";
 import { buildNotificationFeed } from "./notifications";
+
+const CannabisResearchModule = lazy(() => import("./CannabisResearchModule"));
 
 type AuthState = { token: string; user: User } | null;
 type AoiVertex = [latitude: number, longitude: number];
@@ -99,6 +103,8 @@ function ModelReport({ metrics }: { metrics: Record<string, unknown> }) {
   const fixed = recordValue(threshold.fixed_050);
   const adjusted = recordValue(threshold.adjusted);
   const charts = recordValue(report.charts);
+  const groupMetrics = recordValue(report.group_metrics);
+  const parcelThresholdMetrics = recordValue(groupMetrics.metrics_at_threshold);
   const roc = recordValue(charts.roc);
   const pr = recordValue(charts.precision_recall);
   const thresholds = Array.isArray(charts.thresholds) ? charts.thresholds.map(recordValue) : [];
@@ -130,6 +136,7 @@ function ModelReport({ metrics }: { metrics: Record<string, unknown> }) {
     <p className="model-report-warning">{String(validation.warning || "Las métricas del split aleatorio son una evaluación interna; no equivalen a validación en terreno.")}</p>
     <p className="model-report-note">Las curvas describen las muestras reservadas de esta ejecución. Elegir reiteradamente modelos o umbrales con ellas puede volver optimista la evaluación; confirma el resultado en una zona independiente.</p>
     <div className="model-report-summary"><span>Validación <strong>{validationDesign}</strong></span>{Boolean(validation.group_column) && <span>Parcelas test <strong>{Number(validation.test_groups || 0).toLocaleString()}</strong></span>}<span>Train <strong>{Number(validation.train_samples || 0).toLocaleString()}</strong></span><span>Test <strong>{Number(validation.test_samples || 0).toLocaleString()}</strong></span><span>F1 ajustado <strong>{percent(adjusted.f1)}</strong></span><span>PR-AUC <strong>{percent(adjusted.pr_auc)}</strong></span><span>ROC-AUC <strong>{percent(adjusted.roc_auc)}</strong></span><span>Brier <strong>{recordValue(report.probability_quality).brier_score !== null && recordValue(report.probability_quality).brier_score !== undefined && Number.isFinite(Number(recordValue(report.probability_quality).brier_score)) ? Number(recordValue(report.probability_quality).brier_score).toFixed(3) : "—"}</strong></span></div>
+    {Number(groupMetrics.groups) > 0 && <section className="model-report-parcel"><strong>Evaluación por parcela</strong><p className="model-report-note">Probabilidades de los puntos agregadas por media · {Number(groupMetrics.groups).toLocaleString("es-CL")} parcelas de test · umbral {percent(parcelThresholdMetrics.threshold)}. Es una medida interna de ranking y separación; no define una regla operacional.</p><div className="model-report-summary"><span>AP por parcela<strong>{percent(groupMetrics.average_precision)}</strong></span><span>ROC-AUC por parcela<strong>{percent(groupMetrics.roc_auc)}</strong></span><span>F1 por parcela<strong>{percent(parcelThresholdMetrics.f1)}</strong></span><span>Precisión por parcela<strong>{percent(parcelThresholdMetrics.precision)}</strong></span><span>Recall por parcela<strong>{percent(parcelThresholdMetrics.recall)}</strong></span><span>Parcelas positivas<strong>{Number(recordValue(groupMetrics.class_support)["1"] || 0).toLocaleString("es-CL")}</strong></span></div></section>}
     <div className="model-report-charts">
       <ReportLineChart title={`ROC · AUC ${percent(roc.auc)}`} series={[{ label: "Modelo", points: toPoints(roc.points), color: "#42d5a0" }, { label: "Referencia", points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], color: "#77848b" }]} />
       <ReportLineChart title={`Precisión-recall · AP ${percent(pr.average_precision)}`} series={[{ label: "Modelo", points: prPoints, color: "#8ab4ff" }]} />
@@ -247,6 +254,23 @@ function MapToolEvents({ active, onMeasurePoint }: { active: boolean; onMeasureP
     return () => map.getContainer().classList.remove("map-tool-measure-active");
   }, [active, map]);
   return null;
+}
+
+function MapCursorCoordinates() {
+  const map = useMap();
+  const [coordinates, setCoordinates] = useState<AoiVertex | null>(null);
+  useMapEvents({
+    mousemove: ({ latlng }) => setCoordinates([latlng.lat, latlng.lng]),
+    mouseout: () => setCoordinates(null),
+  });
+  return createPortal(
+    <div className="map-cursor-readout" aria-label="Coordenadas del cursor en WGS84" aria-live="off">
+      {coordinates
+        ? `Lat ${coordinates[0].toFixed(6)}° · Lon ${coordinates[1].toFixed(6)}° · EPSG:4326`
+        : "Coordenadas WGS84 · mueve el cursor sobre el mapa"}
+    </div>,
+    map.getContainer(),
+  );
 }
 
 function measureLineMeters(points: AoiVertex[]): number {
@@ -777,7 +801,7 @@ function GeeConnectionHelpDialog({ redirectUri, oauthClientSource, onClose }: { 
 }
 
 function EmptyMap({ onUpload, hasProject }: { onUpload: () => void; hasProject: boolean }) {
-  return <div className="map-empty"><MapIcon size={34} /><strong>{hasProject ? "Tu mapa está listo" : "Empieza creando un proyecto"}</strong><span>{hasProject ? "Carga un SHP en ZIP, GeoJSON o GeoTIFF para comenzar a explorar." : "El proyecto es el espacio donde se guardan tus capas, datasets y modelos."}</span><button className="secondary-button" onClick={onUpload}><Upload size={16} /> {hasProject ? "Cargar capa" : "Crear proyecto"}</button></div>;
+  return <div className="map-empty"><MapIcon size={34} /><strong>{hasProject ? "Tu mapa está listo" : "Empieza creando un proyecto"}</strong><span>{hasProject ? "Carga un SHP en ZIP, GeoJSON o GeoTIFF para comenzar. Para predicción Sentinel + TESSERA, puedes cargar una imagen Sentinel compatible o un stack combinado con su archivo .tessera.json." : "El proyecto es el espacio donde se guardan tus capas, datasets y modelos."}</span><button className="secondary-button" onClick={onUpload}><Upload size={16} /> {hasProject ? "Cargar capa" : "Crear proyecto"}</button></div>;
 }
 
 function isDerivedPredictionRaster(layer: Layer) {
@@ -984,7 +1008,7 @@ function VectorAttributeExplorer({ layer, data, appliedView, onApply }: {
   </section>;
 }
 
-function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChange, previewBands, previewBusy, onPreviewBandsChange, onApplyPreviewBands, geojsonData, vectorView, onApplyVectorView }: {
+function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChange, previewBands, previewBusy, onPreviewBandsChange, onApplyPreviewBands, onOpenHighQuality, geojsonData, vectorView, onApplyVectorView }: {
   layer: Layer;
   onClose: () => void;
   onRename: (layer: Layer) => void;
@@ -994,6 +1018,7 @@ function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChan
   previewBusy: boolean;
   onPreviewBandsChange: (bands: number[]) => void;
   onApplyPreviewBands: (layer: Layer, bands: number[]) => void;
+  onOpenHighQuality: (layer: Layer, bands: number[]) => void;
   geojsonData: unknown;
   vectorView?: VectorLayerView;
   onApplyVectorView: (layerId: number, view: Pick<VectorLayerView, "labelField" | "filterValues">) => void;
@@ -1075,6 +1100,7 @@ function LayerInspector({ layer, onClose, onRename, layerColor, onLayerColorChan
         }}>{Array.from({ length: bandCount }, (_, index) => index + 1).map((index) => <option value={index} key={index}>{index} · {bandNames[index - 1] || `Banda ${index}`}</option>)}</select></label>)}</div>
         <button type="button" className="secondary-button compact apply-rgb-button" onClick={() => onApplyPreviewBands(layer, previewBands)} disabled={previewBusy}>{previewBusy ? "Actualizando composición…" : "Aplicar composición"}</button>
       </div>}
+      {isRaster && bandCount > 0 && <button type="button" className="secondary-button compact quality-open-button" onClick={() => onOpenHighQuality(layer, previewBands)}>Ver en alta calidad</button>}
       {Boolean(layer.metadata.bounds) && <p className="inspector-footnote">La extensión de esta capa define automáticamente el área visible.</p>}
     </section>
   );
@@ -1101,6 +1127,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [rasterPreviews, setRasterPreviews] = useState<Record<number, string>>({});
   const [previewBandSelections, setPreviewBandSelections] = useState<Record<number, number[]>>({});
   const [previewBusyLayerId, setPreviewBusyLayerId] = useState<number | null>(null);
+  const [highQualityView, setHighQualityView] = useState<{ layer: Layer; bands: number[] } | null>(null);
+  const [cannabisModuleOpen, setCannabisModuleOpen] = useState(false);
   const [layerDeleteTarget, setLayerDeleteTarget] = useState<Layer[] | null>(null);
   const [removingLayerId, setRemovingLayerId] = useState<number | null>(null);
   const [layerRenameTarget, setLayerRenameTarget] = useState<Layer | null>(null);
@@ -1108,6 +1136,16 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [layerRenameError, setLayerRenameError] = useState("");
   const [renamingLayerId, setRenamingLayerId] = useState<number | null>(null);
   const layerRenameInputRef = useRef<HTMLInputElement>(null);
+  const [datasetRenameTarget, setDatasetRenameTarget] = useState<Dataset | null>(null);
+  const [datasetRenameName, setDatasetRenameName] = useState("");
+  const [datasetRenameError, setDatasetRenameError] = useState("");
+  const [renamingDatasetId, setRenamingDatasetId] = useState<number | null>(null);
+  const datasetRenameInputRef = useRef<HTMLInputElement>(null);
+  const [experimentRenameTarget, setExperimentRenameTarget] = useState<Experiment | null>(null);
+  const [experimentRenameName, setExperimentRenameName] = useState("");
+  const [experimentRenameError, setExperimentRenameError] = useState("");
+  const [renamingExperimentId, setRenamingExperimentId] = useState<string | null>(null);
+  const experimentRenameInputRef = useRef<HTMLInputElement>(null);
   const [resourceDeleteTarget, setResourceDeleteTarget] = useState<ResourceDeleteTarget | null>(null);
   const [resourceDeleting, setResourceDeleting] = useState(false);
   const [datasetDownloadBusyId, setDatasetDownloadBusyId] = useState<number | null>(null);
@@ -1201,6 +1239,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const [geePointsPerFeature, setGeePointsPerFeature] = useState("17");
   const [geeLabelProperty, setGeeLabelProperty] = useState("ESPECIE");
   const [geePositiveLabel, setGeePositiveLabel] = useState("CEREZO");
+  const [geeIncludeSpatialMetadata, setGeeIncludeSpatialMetadata] = useState(false);
+  const [geeSourceIdProperty, setGeeSourceIdProperty] = useState("");
   const [geeCredentialMode, setGeeCredentialMode] = useState<GeeCredentialMode>("auto");
   const [geeBusy, setGeeBusy] = useState(false);
   const [geeCancelBusyId, setGeeCancelBusyId] = useState<string | null>(null);
@@ -1263,6 +1303,26 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   }, [layerRenameTarget, renamingLayerId]);
 
   useEffect(() => {
+    if (!datasetRenameTarget) return;
+    datasetRenameInputRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && renamingDatasetId === null) setDatasetRenameTarget(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [datasetRenameTarget, renamingDatasetId]);
+
+  useEffect(() => {
+    if (!experimentRenameTarget) return;
+    experimentRenameInputRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && renamingExperimentId === null) setExperimentRenameTarget(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [experimentRenameTarget, renamingExperimentId]);
+
+  useEffect(() => {
     if (!resourceDeleteTarget) return;
     resourceDeleteCancelRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -1297,6 +1357,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setPredictionJob(null);
     setMosaicUploadError("");
     setLayerRenameTarget(null);
+    setDatasetRenameTarget(null);
     setActiveMapTool(null);
     setMeasurementPoints([]);
     setSelectedMapFeature(null);
@@ -1659,7 +1720,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     if (!file || !project) return;
     setDatasetUploadBusy(true); setError("");
     try {
-      const created = await uploadDataset(auth.token, project.id, file, targetColumn);
+      const created = file.name.toLowerCase().endsWith(".zip")
+        ? await uploadTesseraDatasetPackage(auth.token, project.id, file)
+        : await uploadDataset(auth.token, project.id, file, targetColumn);
       setDatasets((current) => [created, ...current]);
       if (!trainingDatasetId) setTrainingDatasetId(created.id);
     } catch (err) { setError(err instanceof Error ? err.message : "No se pudo cargar el dataset"); }
@@ -1761,6 +1824,10 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         dataset_id: trainingDatasetId,
         algorithm_id: trainingAlgorithm,
         classification_mode: classificationMode,
+        feature_mode: trainingFeatureMode,
+        ...(trainingFeatureMode === "sentinel_plus_tessera" && selectedTrainingDataset?.schema.base_feature_contract
+          ? { base_feature_contract: selectedTrainingDataset.schema.base_feature_contract }
+          : {}),
         ...(classificationMode === "multiclass" && selectedTrainingTarget ? { target_column: selectedTrainingTarget } : {}),
         ...(classificationMode === "multiclass" && classes.length ? { selected_classes: classes } : {}),
         test_size: 0.3,
@@ -1906,6 +1973,8 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         points_per_feature: Number(geePointsPerFeature),
         label_property: geeLabelProperty.trim(),
         positive_label: geePositiveLabel.trim(),
+        include_spatial_metadata: geeIncludeSpatialMetadata,
+        source_id_property: geeSourceIdProperty.trim() || undefined,
         credential_mode: geeCredentialMode,
         feature_contract: geeDatasetFeatureContract,
       });
@@ -2138,6 +2207,78 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     setLayerRenameTarget(layer);
   }
 
+  function openDatasetRename(dataset: Dataset) {
+    setDatasetRenameName(dataset.name);
+    setDatasetRenameError("");
+    setDatasetRenameTarget(dataset);
+  }
+
+  async function handleRenameDataset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!project || !datasetRenameTarget) return;
+    const name = datasetRenameName.trim();
+    if (!name) {
+      setDatasetRenameError("Escribe un nombre para el dataset.");
+      return;
+    }
+    if (name.length > 180) {
+      setDatasetRenameError("El nombre no puede superar los 180 caracteres.");
+      return;
+    }
+    if (name === datasetRenameTarget.name) {
+      setDatasetRenameTarget(null);
+      return;
+    }
+
+    setRenamingDatasetId(datasetRenameTarget.id);
+    setDatasetRenameError("");
+    try {
+      const updated = await renameDataset(auth.token, project.id, datasetRenameTarget.id, name);
+      setDatasets((current) => current.map((dataset) => dataset.id === updated.id ? updated : dataset));
+      setDatasetRenameTarget(null);
+    } catch (err) {
+      setDatasetRenameError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "No se pudo cambiar el nombre del dataset.");
+    } finally {
+      setRenamingDatasetId(null);
+    }
+  }
+
+  function openExperimentRename(experiment: Experiment) {
+    setExperimentRenameName(experiment.display_name || experiment.algorithm_id);
+    setExperimentRenameError("");
+    setExperimentRenameTarget(experiment);
+  }
+
+  async function handleRenameExperiment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!project || !experimentRenameTarget) return;
+    const name = experimentRenameName.trim();
+    if (!name) {
+      setExperimentRenameError("Escribe un nombre para el modelo.");
+      return;
+    }
+    if (name.length > 180) {
+      setExperimentRenameError("El nombre no puede superar los 180 caracteres.");
+      return;
+    }
+    if (name === experimentRenameTarget.display_name) {
+      setExperimentRenameTarget(null);
+      return;
+    }
+
+    setRenamingExperimentId(experimentRenameTarget.id);
+    setExperimentRenameError("");
+    try {
+      const updated = await renameExperimentModel(auth.token, project.id, experimentRenameTarget.id, name);
+      setExperiments((current) => current.map((experiment) => experiment.id === updated.id ? updated : experiment));
+      setExperimentRenameTarget(null);
+    } catch (err) {
+      setExperimentRenameError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : "No se pudo cambiar el nombre del modelo.");
+    } finally {
+      setRenamingExperimentId(null);
+    }
+  }
+
   async function handleRenameLayer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!layerRenameTarget) return;
@@ -2329,14 +2470,27 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
   const activeLayers = useMemo(() => orderedLayers.filter((layer) => activeLayerIds.includes(layer.id)), [orderedLayers, activeLayerIds]);
   const latestPrediction = predictions[0] || null;
   const selectedTrainingDataset = datasets.find((dataset) => dataset.id === trainingDatasetId);
+  const trainingFeatureMode = selectedTrainingDataset?.schema.tessera_manifest ? "sentinel_plus_tessera" : "sentinel_only";
   const trainingColumns = (selectedTrainingDataset?.schema.columns || []).map((column) => typeof column === "string" ? column : column.name).filter(Boolean);
   const selectedTrainingTarget = trainingTargetOverride || (trainingColumns.includes("especie_original") ? "especie_original" : selectedTrainingDataset?.schema.target_column || "");
   const trainingClassDistribution = selectedTrainingTarget === "especie_original" ? selectedTrainingDataset?.schema.source_label_distribution : selectedTrainingDataset?.schema.target_column === selectedTrainingTarget ? selectedTrainingDataset?.schema.class_distribution : undefined;
   const availableTrainingClasses = Object.keys(trainingClassDistribution || {});
+  const binaryTargetDistribution = selectedTrainingDataset?.schema.class_distribution;
+  const binaryTargetClassLabels = Object.keys(binaryTargetDistribution || {}).map(Number).filter(Number.isFinite);
+  const binaryTargetIsKnownInvalid = classificationMode === "binary"
+    && Boolean(selectedTrainingDataset?.schema.target_column)
+    && !selectedTrainingDataset?.schema.profile_sampled
+    && Boolean(binaryTargetDistribution)
+    && (binaryTargetClassLabels.length !== 2 || !binaryTargetClassLabels.includes(0) || !binaryTargetClassLabels.includes(1));
+  const binaryTargetDistributionSummary = Object.entries(binaryTargetDistribution || {})
+    .map(([label, count]) => `${label}: ${Number(count).toLocaleString("es-CL")}`)
+    .join(" · ");
   const [predictionModelKind, predictionModelId] = (predictionModelSelection || "").split(":", 2);
   const selectedPredictionExperiment = predictionModelKind === "experiment" ? experiments.find((item) => item.id === predictionModelId) : undefined;
   const selectedPredictionArtifact = predictionModelKind === "artifact" ? importedModels.find((item) => item.id === predictionModelId) : undefined;
   const selectedPredictionIsMulticlass = selectedPredictionExperiment?.parameters.classification_mode === "multiclass" || selectedPredictionArtifact?.classification_mode === "multiclass";
+  const selectedPredictionFeatureContract = String(selectedPredictionExperiment?.parameters.feature_contract ?? selectedPredictionArtifact?.feature_contract ?? "");
+  const selectedPredictionRequiresTessera = selectedPredictionFeatureContract.endsWith("_tessera_128_v1");
   const latestPredictionIsMulticlass = latestPrediction ? isMulticlassPrediction(latestPrediction, layers, experiments, importedModels) : false;
   const eligibleEvaluationPredictions = predictions.filter((item) => item.status === "succeeded" && item.probability_layer_id && !isMulticlassPrediction(item, layers, experiments, importedModels));
   const predictionInProgress = predictionBusy || predictions.some((item) => ["queued", "running", "cancelling"].includes(item.status));
@@ -2346,6 +2500,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     : Math.round(Math.min(1, Math.max(0, currentPredictionJob?.progress || 0)) * 100);
   const predictionStage = String(currentPredictionJob?.parameters.stage || (latestPrediction?.status === "queued" ? "Esperando inicio del proceso" : "Preparando la predicción"));
   const predictionInputLayer = layers.find((layer) => layer.id === predictionLayerId) || null;
+  const predictionInputHasTessera = Boolean(predictionInputLayer?.metadata.tessera_inference_stack);
   const predictionMosaicTileCount = predictionInputLayer ? mosaicTileCount(predictionInputLayer) : null;
   const geeLabelLayers = layers.filter((layer) => layer.layer_type === "vector" && !isGeeAoiLayer(layer));
   const geeAoiLayers = layers.filter(isGeeAoiLayer);
@@ -2391,7 +2546,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-mark"><Layers3 size={20} /><span>GEOCROP <em>STUDIO</em></span></div>
-        <div className="topbar-project"><span className="muted">Proyecto</span><select value={project?.id || ""} onChange={(e) => setProject(projects.find((item) => item.id === Number(e.target.value)) || null)} disabled={!projects.length || aoiUploadBusy}>{projects.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><button className="icon-button" title="Nuevo proyecto" onClick={() => setShowProjectForm(true)} disabled={aoiUploadBusy}><Plus size={17} /></button></div>
+        <div className="topbar-project">{project && /cannabis/i.test(project.name) && <button type="button" className="topbar-cannabis-launcher" aria-label="Abrir módulo de investigación Cannabis" title="Abrir módulo de investigación Cannabis" onClick={() => setCannabisModuleOpen(true)}><Microscope size={15} /><span>Investigación</span></button>}<span className="muted">Proyecto</span><select value={project?.id || ""} onChange={(e) => setProject(projects.find((item) => item.id === Number(e.target.value)) || null)} disabled={!projects.length || aoiUploadBusy}>{projects.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><button className="icon-button" title="Nuevo proyecto" onClick={() => setShowProjectForm(true)} disabled={aoiUploadBusy}><Plus size={17} /></button></div>
         <div className="topbar-user">
           <div className="notification-center">
             <button
@@ -2440,7 +2595,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       <div className="workspace-grid">
         <aside className="left-panel">
           <div className="panel-heading"><div><p className="eyebrow">Proyecto activo</p><h2>{project?.name || "Sin proyecto"}</h2><span className="panel-subtitle">{project ? "Tus datos quedan aislados aquí" : "Crea uno para activar el workspace"}</span></div><Database size={19} /></div>
-          <CollapsiblePanelSection title="Flujo de entrenamiento" sectionClassName="data-section" headerEnd={<div className="dataset-actions"><input className="target-input" aria-label="Columna target opcional" value={targetColumn} onChange={(event) => setTargetColumn(event.target.value)} placeholder="target opcional" /><button type="button" className={`upload-button ${!project ? "needs-project" : ""}`} title="Subir mi dataset CSV" onClick={openDatasetPicker}><Upload size={15} />{datasetUploadBusy ? "Procesando…" : "Subir CSV"}</button><input ref={datasetInputRef} className="file-input" type="file" accept=".csv,text/csv" onChange={handleDatasetUpload} disabled={datasetUploadBusy} /></div>}>
+          <CollapsiblePanelSection title="Flujo de entrenamiento" sectionClassName="data-section" headerEnd={<div className="dataset-actions"><input className="target-input" aria-label="Columna target opcional" value={targetColumn} onChange={(event) => setTargetColumn(event.target.value)} placeholder="target opcional" /><button type="button" className={`upload-button ${!project ? "needs-project" : ""}`} title="Subir CSV o paquete experimental TESSERA ZIP" onClick={openDatasetPicker}><Upload size={15} />{datasetUploadBusy ? "Procesando…" : "Subir CSV/ZIP"}</button><input ref={datasetInputRef} className="file-input" type="file" accept=".csv,text/csv,.zip,application/zip" onChange={handleDatasetUpload} disabled={datasetUploadBusy} /></div>}>
             <div className="workflow-steps" aria-label="Pasos del flujo de entrenamiento"><span className={project ? "active" : ""}>1 Proyecto</span><span className={datasets.length ? "active" : ""}>2 Dataset</span><span className={trainingDatasetId ? "active" : ""}>3 Algoritmo</span><span>4 Entrenar</span></div>
             {project && <details className="dataset-generation-panel"><summary><Database size={14} />Crear dataset con GEE</summary><div className="dataset-generation-content">
               <p className="dataset-builder-note">Genera muestras desde la fuente espacial indicada aquí. La conexión y permisos se configuran en “Google Earth Engine”. Para usar un dataset propio, selecciona “Subir CSV” arriba.</p>
@@ -2460,6 +2615,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <form className="gee-stack-form dataset-gee-form" onSubmit={handleGeeDataset}>
                 <div className="training-label">Parámetros de muestreo <span>Selecciona el perfil de imágenes para el ciclo anual</span></div>
                 <FeatureContractSelect value={geeDatasetFeatureContract} onChange={setGeeDatasetFeatureContract} />
+                <p className="dataset-builder-note"><strong>TESSERA:</strong> sus 128 dimensiones no son bandas GEE. Esta opción prepara IDs y coordenadas para asociar los embeddings. El entrenamiento los incorporará automáticamente cuando el dataset contenga las 128 dimensiones y su manifiesto validado; el nombre del dataset no cuenta como evidencia.</p>
+                <label className="gee-spatial-metadata-toggle"><input type="checkbox" checked={geeIncludeSpatialMetadata} onChange={(event) => setGeeIncludeSpatialMetadata(event.target.checked)} /><span><strong>Preparar dataset para TESSERA</strong><small>Agrega IDs y coordenadas. La exportación de GEE por sí sola todavía no contiene los embeddings.</small></span></label>
+                {geeIncludeSpatialMetadata && <><label className="gee-label">Campo ID estable de parcela <span>(opcional; si se deja vacío se deriva del asset o la geometría)</span><input value={geeSourceIdProperty} onChange={(event) => setGeeSourceIdProperty(event.target.value)} placeholder="id_parcela, FID…" /></label><small className="training-hint">Se añadirán sample_id, source_polygon_id y coordenadas WGS84. Estos campos no serán predictores.</small><small className="training-hint">Al comparar se declarará el año de imágenes elegido aquí. La ventana GEE va de junio de ese año a abril del siguiente; el corte temporal debe cubrirla y también el año calendario completo de TESSERA.</small></>}
                 <div className="gee-grid">
                   <label className="gee-label">Año de imágenes<input type="number" min="2015" max="2100" value={geeReferenceYear} onChange={(event) => setGeeReferenceYear(event.target.value)} /></label>
                   <label className="gee-label">Nubes máximas %<input type="number" min="0" max="100" value={geeCloudFilter} onChange={(event) => setGeeCloudFilter(event.target.value)} /></label>
@@ -2481,8 +2639,19 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <div className="dataset-list">{datasets.map((dataset) => {
                 const linkedCount = experiments.filter((experiment) => experiment.dataset_id === dataset.id).length;
                 const featureCount = dataset.schema.feature_count ?? dataset.schema.numeric_features?.filter((feature) => !["clase", "polygon_id", "system:index"].includes(feature)).length ?? 0;
+                const datasetColumnNames = (dataset.schema.columns || []).map((column) => typeof column === "string" ? column : column.name);
+                const hasTesseraCoordinates = ["sample_id", "longitude", "latitude"].every((column) => datasetColumnNames.includes(column));
                 return <div className="dataset-entry" key={dataset.id}>
-                  <button type="button" className={`dataset-row ${trainingDatasetId === dataset.id ? "selected" : ""}`} onClick={() => { setTrainingDatasetId(dataset.id); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); }}><strong>{dataset.name}</strong><small>{dataset.schema.profile_sampled ? "≥ " : ""}{(dataset.schema.row_count_sample ?? 0).toLocaleString("es-CL")} filas · {featureCount} variables{dataset.schema.group_count_sample ? ` · ${dataset.schema.profile_sampled ? "≥ " : ""}${dataset.schema.group_count_sample} parcelas` : ""}</small><span>Target: {dataset.schema.target_column || "por definir"}</span>{linkedCount > 0 && <small className="resource-dependency-note">{linkedCount} modelo(s)/experimento(s) asociado(s); elimínalos primero.</small>}</button>
+                  <button type="button" className={`dataset-row ${trainingDatasetId === dataset.id ? "selected" : ""}`} onClick={() => { setTrainingDatasetId(dataset.id); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); }}>
+                    <strong>{dataset.name}</strong>
+                    <small>{dataset.schema.profile_sampled ? "≥ " : ""}{(dataset.schema.row_count_sample ?? 0).toLocaleString("es-CL")} filas · {featureCount} variables{dataset.schema.group_count_sample ? ` · ${dataset.schema.profile_sampled ? "≥ " : ""}${dataset.schema.group_count_sample} parcelas` : ""}</small>
+                    <span>Target: {dataset.schema.target_column || "por definir"}</span>
+                    <small className={dataset.schema.tessera_manifest ? "dataset-contract-note dataset-contract-tessera" : hasTesseraCoordinates ? "dataset-contract-note dataset-contract-pending" : "dataset-contract-note"}>
+                      {dataset.schema.tessera_manifest ? "Sentinel + TESSERA verificado · automático al entrenar" : hasTesseraCoordinates ? "TESSERA pendiente · solo IDs y coordenadas" : "Sentinel · sin TESSERA"}
+                    </small>
+                    {linkedCount > 0 && <small className="resource-dependency-note">{linkedCount} modelo(s)/experimento(s) asociado(s); elimínalos primero.</small>}
+                  </button>
+                  <button type="button" className="resource-rename-button" aria-label={`Editar nombre del dataset ${dataset.name}`} title="Editar nombre del dataset" disabled={renamingDatasetId !== null} onClick={() => openDatasetRename(dataset)}><Pencil size={14} /></button>
                   <button type="button" className="resource-download-button" aria-label={`Descargar CSV ${dataset.name}`} title="Descargar CSV para inspección" disabled={datasetDownloadBusyId !== null} onClick={() => void handleDatasetDownload(dataset)}><ArrowDown size={14} /></button>
                   <button type="button" className="resource-delete-button" aria-label={`Eliminar dataset ${dataset.name}`} title={linkedCount ? "Elimina primero los modelos asociados" : "Eliminar dataset"} disabled={linkedCount > 0 || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "dataset", dataset })}><Trash2 size={14} /></button>
                 </div>;
@@ -2490,6 +2659,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
               <form className="training-form" onSubmit={handleTraining}>
                 <label className="training-label" htmlFor="classification-mode">Tipo de clasificación</label>
                 <select id="classification-mode" value={classificationMode} onChange={(event) => { setClassificationMode(event.target.value as ClassificationMode); setTrainingTargetOverride(""); setSelectedClasses([]); setSelectedClassesText(""); }} disabled={hasActiveTraining || trainingBusy}><option value="binary">Binaria</option><option value="multiclass">Multiclase</option></select>
+                {selectedTrainingDataset?.schema.tessera_manifest && <div className="tessera-training-choice"><strong>Sentinel + TESSERA detectado · uso automático</strong><small>Este paquete incluye las 128 dimensiones TESSERA y su manifiesto verificado. En clasificación binaria se incorporan automáticamente al entrenamiento; el modelo combinado requiere preparar un GeoTIFF TESSERA alineado antes de predecir.{classificationMode === "multiclass" ? " La clasificación multiclase aún no admite este contrato." : ""}</small></div>}
                 {classificationMode === "multiclass" && <>
                   <label className="training-label" htmlFor="training-target">Columna de clase <span>Por defecto se usa especie_original cuando está disponible.</span></label>
                   {trainingColumns.length ? <select id="training-target" value={selectedTrainingTarget} onChange={(event) => { setTrainingTargetOverride(event.target.value); setSelectedClasses([]); setSelectedClassesText(""); }} required><option value="">Selecciona una columna…</option>{trainingColumns.map((column) => <option key={column} value={column}>{column}</option>)}</select> : <input id="training-target" value={selectedTrainingTarget} onChange={(event) => { setTrainingTargetOverride(event.target.value); setSelectedClasses([]); setSelectedClassesText(""); }} placeholder="Nombre de columna" required />}
@@ -2498,8 +2668,9 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                   <small className="training-hint">Si eliges clases, solo se usan las indicadas; las demás se excluyen del entrenamiento y no forman una clase «otros». Deja la selección vacía para usar todas. Al predecir, cada píxel válido se asigna a una clase conocida, incluso si en realidad pertenece a otra categoría.</small>
                   <small className="training-hint">Incluye suficientes muestras y, cuando corresponda, polígonos por cada clase para entrenamiento y validación. El servidor debe admitir multiclase; la distribución mostrada del dataset puede corresponder a otra columna.</small>
                 </>}
+                {binaryTargetIsKnownInvalid && <small className="training-preflight-error" role="alert">No se puede entrenar como binario: «{selectedTrainingDataset?.schema.target_column}» debe contener exactamente 0 y 1. Este dataset contiene {binaryTargetDistributionSummary || "una sola clase"}. Agrega muestras de la clase faltante o selecciona un dataset con ambas clases.</small>}
                 <label className="training-label" htmlFor="algorithm-select">Algoritmo de entrenamiento <span>elige el candidato a comparar</span></label>
-                <div className="training-controls"><select id="algorithm-select" value={trainingAlgorithm} onChange={(event) => setTrainingAlgorithm(event.target.value)}>{algorithms.map((algorithm) => <option key={algorithm.id} value={algorithm.id} disabled={!algorithm.available}>{algorithm.display_name}{algorithm.available ? "" : " · no disponible"}</option>)}</select><button className="primary-button compact-button" disabled={!trainingDatasetId || trainingBusy || hasActiveTraining || !algorithms.some((algorithm) => algorithm.id === trainingAlgorithm && algorithm.available)}>{trainingBusy ? "Iniciando…" : hasActiveTraining ? "Entrenando…" : "Entrenar"}</button></div>
+                <div className="training-controls"><select id="algorithm-select" value={trainingAlgorithm} onChange={(event) => setTrainingAlgorithm(event.target.value)}>{algorithms.map((algorithm) => <option key={algorithm.id} value={algorithm.id} disabled={!algorithm.available}>{algorithm.display_name}{algorithm.available ? "" : " · no disponible"}</option>)}</select><button className="primary-button compact-button" disabled={!trainingDatasetId || trainingBusy || hasActiveTraining || binaryTargetIsKnownInvalid || (trainingFeatureMode === "sentinel_plus_tessera" && classificationMode !== "binary") || !algorithms.some((algorithm) => algorithm.id === trainingAlgorithm && algorithm.available)}>{trainingBusy ? "Iniciando…" : hasActiveTraining ? "Entrenando…" : "Entrenar"}</button></div>
                 <label className="training-label" htmlFor="training-preset">Costo de búsqueda <span>reduce la espera o explora más configuraciones</span></label>
                 <select id="training-preset" value={trainingPreset} onChange={(event) => setTrainingPreset(event.target.value as "efficient" | "detailed")} disabled={hasActiveTraining || trainingBusy}>
                   <option value="efficient">Eficiente · 3 folds × 8 configuraciones</option>
@@ -2524,6 +2695,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             </div>}
             {experiments.length > 0 && <div className="experiment-list"><div className="training-label">Modelos y experimentos</div>{experiments.map((experiment) => {
               const isRunning = experiment.status === "queued" || experiment.status === "running";
+              const displayName = experiment.display_name || experiment.algorithm_id;
               const isMulticlassExperiment = experiment.parameters.classification_mode === "multiclass" || recordValue(experiment.metrics.report).classification_mode === "multiclass";
               const isUsedByPrediction = Boolean(experiment.model_artifact_id && predictions.some((prediction) => prediction.model_artifact_id === experiment.model_artifact_id));
               const interruptionReason = experiment.metrics.interruption_reason;
@@ -2534,14 +2706,16 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                 <div className={`experiment-row ${isRunning ? "is-running" : ""}`}>
                   <span className={`experiment-status ${experiment.status}`}>{experiment.status === "succeeded" ? "✓" : experiment.status === "failed" ? "!" : "·"}</span>
                   <div className="experiment-main">
-                    <strong>{experiment.algorithm_id}</strong>
+                    <strong>{displayName}</strong>
+                    {displayName !== experiment.algorithm_id && <small>Algoritmo: {experiment.algorithm_id}</small>}
                     {isRunning ? <>
                       <div className="training-progress-label"><span>{stage}</span><strong>{progress}%</strong></div>
-                      <div className="training-progress-track" role="progressbar" aria-label={`Avance de entrenamiento ${experiment.algorithm_id}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span style={{ width: `${progress}%` }} /></div>
+                      <div className="training-progress-track" role="progressbar" aria-label={`Avance de entrenamiento ${displayName}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}><span style={{ width: `${progress}%` }} /></div>
                       <small>{job?.updated_at ? `Actividad detectada ${timeSinceUpdate(job.updated_at)}` : experiment.status === "queued" ? "En cola del servidor" : "Esperando la primera actualización"}</small>
                     </> : <small>{experiment.status === "succeeded" ? isMulticlassExperiment ? "Modelo multiclase · consulta el reporte disponible" : `F1 ${((experiment.metrics.f1_score || 0) * 100).toFixed(1)}% · Acc ${((experiment.metrics.accuracy || 0) * 100).toFixed(1)}%` : typeof interruptionReason === "string" ? interruptionReason : isUsedByPrediction ? "Modelo protegido por predicción guardada" : String(experiment.metrics.error || experiment.status)}</small>}
                   </div>
-                  <button type="button" className="resource-delete-button" aria-label={`Eliminar experimento/modelo ${experiment.algorithm_id}`} title={isRunning ? "No se puede eliminar mientras entrena" : isUsedByPrediction ? "El modelo está asociado a una predicción guardada" : "Eliminar experimento/modelo"} disabled={isRunning || isUsedByPrediction || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "experiment", experiment })}><Trash2 size={14} /></button>
+                  {experiment.status === "succeeded" && experiment.model_artifact_id && <button type="button" className="resource-rename-button" aria-label={`Editar nombre del modelo ${displayName}`} title="Editar nombre del modelo" disabled={renamingExperimentId !== null} onClick={() => openExperimentRename(experiment)}><Pencil size={14} /></button>}
+                  <button type="button" className="resource-delete-button" aria-label={`Eliminar experimento/modelo ${displayName}`} title={isRunning ? "No se puede eliminar mientras entrena" : isUsedByPrediction ? "El modelo está asociado a una predicción guardada" : "Eliminar experimento/modelo"} disabled={isRunning || isUsedByPrediction || resourceDeleting} onClick={() => setResourceDeleteTarget({ kind: "experiment", experiment })}><Trash2 size={14} /></button>
                 </div>
                 {experiment.status === "succeeded" && <details className="model-report-details"><summary>Reporte y gráficas del modelo</summary>{isMulticlassExperiment ? <MulticlassReport metrics={experiment.metrics} /> : <ModelReport metrics={experiment.metrics} />}</details>}
               </div>;
@@ -2625,8 +2799,14 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
                   const storedThreshold = imported?.threshold ?? recordValue(experiment?.metrics).decision_threshold ?? reportThreshold;
                   const resolvedThreshold = Number(storedThreshold);
                   setPredictionThreshold(String(Number.isFinite(resolvedThreshold) && resolvedThreshold >= 0 && resolvedThreshold <= 1 ? resolvedThreshold : 0.5));
-                }}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{experiment.algorithm_id} · entrenado aquí · {experiment.id.slice(0, 8)}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{model.display_name} · importado · {model.algorithm_id}</option>)}</select>
+                }}><option value="">Elegir modelo…</option>{experiments.filter((experiment) => experiment.status === "succeeded").map((experiment) => <option key={experiment.id} value={`experiment:${experiment.id}`}>{experiment.display_name || experiment.algorithm_id} · entrenado aquí · {experiment.id.slice(0, 8)}</option>)}{importedModels.map((model) => <option key={model.id} value={`artifact:${model.id}`}>{model.display_name} · importado · {model.algorithm_id}</option>)}</select>
               </div>
+              {selectedPredictionRequiresTessera && <div className="prediction-tessera-note" role="note">
+                <strong>{predictionInputHasTessera ? "Stack Sentinel + TESSERA detectado" : "Preparación automática de TESSERA"}</strong>
+                <span>{predictionInputHasTessera
+                  ? "Se usará el stack combinado cargado. El sistema comprobará su compatibilidad antes de predecir."
+                  : "Al ejecutar la predicción, TESSERA se obtendrá y alineará automáticamente con la imagen Sentinel. La imagen debe ser compatible con el perfil del modelo; se comprobarán los datos necesarios durante el procesamiento."}</span>
+              </div>}
               {selectedPredictionIsMulticlass ? <small className="training-hint">La clasificación multiclase no usa un umbral elegido aquí. La confianza máxima no debe interpretarse como probabilidad calibrada.</small> : <label className="training-label prediction-threshold-control">Umbral de detección<input aria-label="Umbral de detección" type="number" min="0" max="1" step="0.01" value={predictionThreshold} onChange={(event) => setPredictionThreshold(event.target.value)} required /><span>Se inicia con el umbral del modelo. Subirlo suele reducir detecciones, pero puede omitir cerezas; compáralo con polígonos de referencia confirmados.</span></label>}
               {predictionMosaicTileCount !== null && <div className="mosaic-coverage" role="note"><strong>Mosaico cargado · {predictionMosaicTileCount} {predictionMosaicTileCount === 1 ? "tesela" : "teselas"}</strong><span>La predicción cubrirá el mosaico completo de las teselas incluidas. Verifica que el ZIP contenga todas las teselas de Drive para cubrir toda la zona exportada.</span></div>}
               {predictionInputLayer && isIsolatedGeeTile(predictionInputLayer) && <div className="prediction-tile-warning" role="note"><strong>GeoTIFF aislado · cobertura parcial</strong><span>Este archivo es solo una tesela espacial de la exportación GEE. La predicción cubrirá esta parte, no la zona completa. Sube todas las teselas juntas como mosaico ZIP para cubrir la exportación.</span></div>}
@@ -2684,7 +2864,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
           <input ref={layerInputRef} className="file-input" type="file" accept=".geojson,.json,.tif,.tiff,.zip" onChange={handleUpload} disabled={uploadBusy} />
           <input ref={rasterInputRef} className="file-input" type="file" accept=".tif,.tiff,image/tiff" aria-label="GeoTIFF individual para predicción" onChange={handleRasterUpload} disabled={uploadBusy} />
           <input ref={mosaicInputRef} className="file-input" type="file" accept=".zip,application/zip,application/x-zip-compressed" aria-label="ZIP de mosaico GeoTIFF" onChange={handleMosaicUpload} disabled={uploadBusy} />
-          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
+          <MapContainer center={[-33.45, -70.65]} zoom={5} className="map-container" zoomControl={false} scrollWheelZoom={true} preferCanvas={true}><TileLayer attribution={mapBase === "satellite" ? 'Tiles &copy; Esri — Sources: Esri, Maxar, Earthstar Geographics, and the GIS User Community' : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'} url={mapBase === "satellite" ? "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"} /><ZoomControl position="bottomright" /><MapCursorCoordinates /><FitBounds bounds={fitBounds} revision={globalViewRevision} /><AoiDrawingEvents active={aoiDrawMode === "drawing"} onVertex={addAoiVertex} /><MapToolEvents active={activeMapTool === "measure" && aoiDrawMode === "idle"} onMeasurePoint={(point) => setMeasurementPoints((current) => [...current, point])} /><LayerPaneStack layers={orderedLayers} />{activeLayers.map((layer) => {
             const layerIndex = orderedLayers.findIndex((item) => item.id === layer.id);
             return <MapLayerRenderer
               key={layerPaneName(layer.id)}
@@ -2728,12 +2908,13 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
             {aoiDrawMode === "idle" && selectedLayer && <LayerInspector key={selectedLayer.id} layer={selectedLayer} onClose={() => setSelectedLayerId(null)} onRename={openLayerRename} layerColor={layerColorOverrides[selectedLayer.id] || defaultVectorColor(selectedLayer)} onLayerColorChange={(color) => {
               setLayerColorOverrides((current) => ({ ...current, [selectedLayer.id]: color }));
               if (project) saveLayerColor(auth.user.id, project.id, selectedLayer.id, color);
-            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} geojsonData={geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
+            }} previewBands={previewBandSelections[selectedLayer.id] || defaultPreviewBandIndexes(selectedLayer)} previewBusy={previewBusyLayerId === selectedLayer.id} onPreviewBandsChange={(bands) => setPreviewBandSelections((current) => ({ ...current, [selectedLayer.id]: bands }))} onApplyPreviewBands={applyRasterPreviewBands} onOpenHighQuality={(layer, bands) => setHighQualityView({ layer, bands })} geojsonData={geojson[selectedLayer.id]} vectorView={vectorLayerViews[selectedLayer.id]} onApplyVectorView={(layerId, view) => setVectorLayerViews((current) => ({ ...current, [layerId]: { ...view, revision: (current[layerId]?.revision || 0) + 1 } }))} />}
           </div>
           {error && <div className="toast-error" role="alert"><span>{error}</span><button type="button" aria-label="Cerrar aviso" onClick={() => setError("")}><X size={15} /></button></div>}
           <footer className="statusbar"><span><span className="status-dot" /> API conectada</span><span>Mapa base: {mapBase === "satellite" ? "Satélite · Esri" : "Callejero · OpenStreetMap"}</span><span>Capas: {layers.length}</span><span>Extensión: automática por capa</span></footer>
         </main>
       </div>
+      {experimentRenameTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && renamingExperimentId === null) setExperimentRenameTarget(null); }}><form className="modal-card layer-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="experiment-rename-title" onSubmit={handleRenameExperiment}><div className="modal-heading"><div><p className="eyebrow">Nombre visible del modelo</p><h2 id="experiment-rename-title">Editar nombre</h2></div><button type="button" className="icon-button" aria-label="Cerrar edición del nombre del modelo" onClick={() => setExperimentRenameTarget(null)} disabled={renamingExperimentId !== null}><X /></button></div><p className="delete-layer-copy" id="experiment-rename-description">El cambio se refleja en la lista y en el selector de predicción. No reentrena ni modifica el archivo del modelo, sus métricas o parámetros.</p><label className="layer-rename-field" htmlFor="experiment-rename-name">Nombre del modelo<input ref={experimentRenameInputRef} id="experiment-rename-name" type="text" value={experimentRenameName} onChange={(event) => { setExperimentRenameName(event.target.value); setExperimentRenameError(""); }} maxLength={180} required aria-describedby={experimentRenameError ? "experiment-rename-description experiment-rename-error" : "experiment-rename-description"} aria-invalid={Boolean(experimentRenameError)} disabled={renamingExperimentId !== null} /></label><small className="layer-rename-counter">{experimentRenameName.length}/180 caracteres</small>{experimentRenameError && <p className="layer-rename-error" id="experiment-rename-error" role="alert">{experimentRenameError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setExperimentRenameTarget(null)} disabled={renamingExperimentId !== null}>Cancelar</button><button type="submit" className="primary-button" disabled={renamingExperimentId !== null || !experimentRenameName.trim() || experimentRenameName.trim() === experimentRenameTarget.display_name}>{renamingExperimentId === experimentRenameTarget.id ? "Guardando…" : "Guardar nombre"}</button></div></form></div>}
       {resourceDeleteTarget && (() => {
         const isDataset = resourceDeleteTarget.kind === "dataset";
         const isExperiment = resourceDeleteTarget.kind === "experiment";
@@ -2743,7 +2924,7 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
         const isRunning = Boolean(selectedExperiment && (selectedExperiment.status === "queued" || selectedExperiment.status === "running"));
         const isUsedByPrediction = Boolean(selectedExperiment?.model_artifact_id && predictions.some((prediction) => prediction.model_artifact_id === selectedExperiment.model_artifact_id));
         const importedModelUsed = Boolean(selectedImportedModel && predictions.some((prediction) => prediction.model_artifact_id === selectedImportedModel.id));
-        const title = isDataset ? resourceDeleteTarget.dataset.name : isExperiment ? `${selectedExperiment!.algorithm_id} · ${selectedExperiment!.status}` : selectedImportedModel!.display_name;
+        const title = isDataset ? resourceDeleteTarget.dataset.name : isExperiment ? `${selectedExperiment!.display_name || selectedExperiment!.algorithm_id} · ${selectedExperiment!.status}` : selectedImportedModel!.display_name;
         const blocked = isDataset ? linkedExperiments.length > 0 : isExperiment ? isRunning || isUsedByPrediction : importedModelUsed;
         const resourceType = isDataset ? "dataset" : isExperiment ? "entrenamiento" : "modelo importado";
         return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !resourceDeleting) setResourceDeleteTarget(null); }}><section className="modal-card delete-resource-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-resource-title"><div className="modal-heading"><div><p className="eyebrow">Eliminar {resourceType}</p><h2 id="delete-resource-title">¿Eliminar “{title}”?</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setResourceDeleteTarget(null)} disabled={resourceDeleting}><X /></button></div>
@@ -2758,9 +2939,12 @@ function Workspace({ auth, onLogout }: { auth: { token: string; user: User }; on
       {predictionDeleteTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !predictionDeleting) setPredictionDeleteTarget(null); }}><section className="modal-card delete-resource-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-prediction-title"><div className="modal-heading"><div><p className="eyebrow">Eliminar predicción</p><h2 id="delete-prediction-title">¿Eliminar la predicción {predictionDeleteTarget.id.slice(0, 8)}?</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setPredictionDeleteTarget(null)} disabled={predictionDeleting}><X /></button></div><p className="delete-layer-copy">Se borrarán su registro y las capas/resultados que generó. La imagen de entrada, los datasets y los modelos se conservarán.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setPredictionDeleteTarget(null)} disabled={predictionDeleting}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeletePrediction} disabled={predictionDeleting}>{predictionDeleting ? "Eliminando…" : "Eliminar predicción"}</button></div></section></div>}
       {evaluationDeleteTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !evaluationDeletingId) setEvaluationDeleteTarget(null); }}><section className="modal-card delete-resource-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-evaluation-title"><div className="modal-heading"><div><p className="eyebrow">Eliminar registro</p><h2 id="delete-evaluation-title">¿Quitar esta evaluación del historial?</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setEvaluationDeleteTarget(null)} disabled={evaluationDeletingId !== null}><X /></button></div><p className="delete-layer-copy">Se eliminará el reporte del historial. La predicción, el modelo y las capas del mapa no se modificarán.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setEvaluationDeleteTarget(null)} disabled={evaluationDeletingId !== null}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeleteModelEvaluation} disabled={evaluationDeletingId !== null}>{evaluationDeletingId ? "Eliminando…" : "Eliminar registro"}</button></div></section></div>}
       {layerRenameTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && renamingLayerId === null) setLayerRenameTarget(null); }}><form className="modal-card layer-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="layer-rename-title" onSubmit={handleRenameLayer}><div className="modal-heading"><div><p className="eyebrow">Nombre visible de la capa</p><h2 id="layer-rename-title">Renombrar capa</h2></div><button type="button" className="icon-button" aria-label="Cerrar edición del nombre" onClick={() => setLayerRenameTarget(null)} disabled={renamingLayerId !== null}><X /></button></div><p className="delete-layer-copy" id="layer-rename-description">El cambio solo modifica el nombre que aparece en GeoCrop. El archivo geoespacial y sus datos se conservan.</p><label className="layer-rename-field" htmlFor="layer-rename-name">Nombre de la capa<input ref={layerRenameInputRef} id="layer-rename-name" type="text" value={layerRenameName} onChange={(event) => { setLayerRenameName(event.target.value); setLayerRenameError(""); }} maxLength={180} required aria-describedby={layerRenameError ? "layer-rename-description layer-rename-error" : "layer-rename-description"} aria-invalid={Boolean(layerRenameError)} disabled={renamingLayerId !== null} /></label><small className="layer-rename-counter">{layerRenameName.length}/180 caracteres</small>{layerRenameError && <p className="layer-rename-error" id="layer-rename-error" role="alert">{layerRenameError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setLayerRenameTarget(null)} disabled={renamingLayerId !== null}>Cancelar</button><button type="submit" className="primary-button" disabled={renamingLayerId !== null || !layerRenameName.trim() || layerRenameName.trim() === layerRenameTarget.name}>{renamingLayerId === layerRenameTarget.id ? "Guardando…" : "Guardar nombre"}</button></div></form></div>}
+      {datasetRenameTarget && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && renamingDatasetId === null) setDatasetRenameTarget(null); }}><form className="modal-card layer-rename-dialog" role="dialog" aria-modal="true" aria-labelledby="dataset-rename-title" onSubmit={handleRenameDataset}><div className="modal-heading"><div><p className="eyebrow">Nombre visible del dataset</p><h2 id="dataset-rename-title">Editar nombre</h2></div><button type="button" className="icon-button" aria-label="Cerrar edición del nombre del dataset" onClick={() => setDatasetRenameTarget(null)} disabled={renamingDatasetId !== null}><X /></button></div><p className="delete-layer-copy" id="dataset-rename-description">Solo cambiará el nombre mostrado y el nombre sugerido al descargar. El CSV, las muestras, etiquetas, perfil y modelos asociados se conservan.</p><label className="layer-rename-field" htmlFor="dataset-rename-name">Nombre del dataset<input ref={datasetRenameInputRef} id="dataset-rename-name" type="text" value={datasetRenameName} onChange={(event) => { setDatasetRenameName(event.target.value); setDatasetRenameError(""); }} maxLength={180} required aria-describedby={datasetRenameError ? "dataset-rename-description dataset-rename-error" : "dataset-rename-description"} aria-invalid={Boolean(datasetRenameError)} disabled={renamingDatasetId !== null} /></label><small className="layer-rename-counter">{datasetRenameName.length}/180 caracteres</small>{datasetRenameError && <p className="layer-rename-error" id="dataset-rename-error" role="alert">{datasetRenameError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setDatasetRenameTarget(null)} disabled={renamingDatasetId !== null}>Cancelar</button><button type="submit" className="primary-button" disabled={renamingDatasetId !== null || !datasetRenameName.trim() || datasetRenameName.trim() === datasetRenameTarget.name}>{renamingDatasetId === datasetRenameTarget.id ? "Guardando…" : "Guardar nombre"}</button></div></form></div>}
       {layerDeleteTarget && <div className="modal-backdrop"><section className="modal-card delete-layer-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-layer-title"><div className="modal-heading"><div><p className="eyebrow">{layerDeleteTarget.length > 1 ? "Eliminar capas" : "Eliminar capa"}</p><h2 id="delete-layer-title">{layerDeleteTarget.length > 1 ? `¿Eliminar ${layerDeleteTarget.length} capas?` : `¿Quitar “${layerDeleteTarget[0].name}”?`}</h2></div><button type="button" className="icon-button" aria-label="Cerrar confirmación" onClick={() => setLayerDeleteTarget(null)} disabled={removingLayerId !== null}><X /></button></div>{layerDeleteTarget.length > 1 && <ul className="delete-layer-list">{layerDeleteTarget.slice(0, 4).map((layer) => <li key={layer.id} title={layer.name}>{layer.name}</li>)}{layerDeleteTarget.length > 4 && <li>y {layerDeleteTarget.length - 4} más…</li>}</ul>}<p className="delete-layer-copy">Se quitarán las capas seleccionadas de este proyecto y se limpiarán sus archivos locales no compartidos. La operación se cancela completa si alguna capa está protegida por una predicción guardada.</p><div className="modal-actions"><button ref={deleteCancelRef} type="button" className="secondary-button" onClick={() => setLayerDeleteTarget(null)} disabled={removingLayerId !== null}>Cancelar</button><button type="button" className="danger-button" onClick={confirmDeleteLayer} disabled={removingLayerId !== null}>{removingLayerId !== null ? "Eliminando…" : layerDeleteTarget.length > 1 ? `Eliminar ${layerDeleteTarget.length} capas` : "Eliminar capa"}</button></div></section></div>}
       {showProjectForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowProjectForm(false); }}><form className="modal-card" onSubmit={handleCreateProject}><div className="modal-heading"><div><p className="eyebrow">Nuevo contexto</p><h2>Crear proyecto</h2></div><button type="button" className="icon-button" onClick={() => setShowProjectForm(false)}><X /></button></div><label>Nombre<input value={projectName} onChange={(e) => setProjectName(e.target.value)} required minLength={2} autoFocus /></label><label>Descripción <span className="optional">opcional</span><textarea value={projectDescription} onChange={(e) => setProjectDescription(e.target.value)} rows={3} /></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowProjectForm(false)}>Cancelar</button><button className="primary-button">Crear proyecto</button></div></form></div>}
       {geeConnectionHelpOpen && <GeeConnectionHelpDialog redirectUri={geeDriveStatus?.redirect_uri || null} oauthClientSource={geeDriveStatus?.oauth_client_source || null} onClose={() => setGeeConnectionHelpOpen(false)} />}
+      {cannabisModuleOpen && project && <Suspense fallback={<div className="loading-screen">Abriendo módulo de investigación…</div>}><CannabisResearchModule projectId={project.id} layers={layers} token={auth.token} onClose={() => setCannabisModuleOpen(false)} /></Suspense>}
+      {highQualityView && <HighQualityRasterViewer layer={highQualityView.layer} token={auth.token} bands={highQualityView.bands} onClose={() => setHighQualityView(null)} />}
       {showUserAdmin && <UserAdminDialog auth={auth} onClose={() => setShowUserAdmin(false)} />}
     </div>
   );

@@ -31,7 +31,6 @@
 *.dbf
 
 # Historical or generated material, not part of the active source baseline
-/legacy/
 /Bóveda GeocropAI/
 /graphify-out/
 /.archify/
@@ -47,6 +46,7 @@
 .mypy_cache/
 .ruff_cache/
 .venv/
+.venv-tessera/
 venv/
 /web/node_modules/
 /web/dist/

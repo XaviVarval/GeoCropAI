@@ -75,6 +75,7 @@ class BaseCherryModel(ABC):
         self.classification_mode: str = "binary"
         self.selected_classes: list[str] | None = None
         self.class_distribution: dict[str, dict[str, int]] = {}
+        self.feature_contract_metadata: dict[str, Any] = {}
 
     @abstractmethod
     def _build_estimator(self, hyperparams: dict[str, Any]) -> Any:
@@ -274,6 +275,8 @@ class BaseCherryModel(ABC):
             model_data["class_distribution"] = self.class_distribution
         if getattr(self, "feature_contract", None) is not None:
             model_data["feature_contract"] = self.feature_contract
+        if getattr(self, "feature_contract_metadata", None):
+            model_data["feature_contract_metadata"] = dict(self.feature_contract_metadata)
         with open(filepath, "wb") as f:
             pickle.dump(model_data, f)
 
@@ -313,6 +316,7 @@ class BaseCherryModel(ABC):
         instance.class_names = list(model_data.get("class_names", []))
         instance.classification_mode = model_data.get("classification_mode", "binary")
         instance.feature_contract = model_data.get("feature_contract")
+        instance.feature_contract_metadata = dict(model_data.get("feature_contract_metadata") or {})
         instance.selected_classes = model_data.get("selected_classes")
         instance.class_distribution = model_data.get("class_distribution", {})
 

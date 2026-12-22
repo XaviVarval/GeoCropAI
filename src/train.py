@@ -23,7 +23,10 @@ DEFAULT_DATASET_PATH = "data/raw/dataset_cerezo_SECTOR_2_2023_a_2024.csv"
 DEFAULT_MODEL_OUTPUT = "models/checkpoints/modelo_cerezo_rf.pkl"
 
 # Columnas de metadata exportadas por Earth Engine que no son features predictoras.
-NON_FEATURE_COLUMNS = ["system:index", "especie_original", ".geo", "clase"]
+NON_FEATURE_COLUMNS = [
+    "system:index", "especie_original", ".geo", "clase", "polygon_id",
+    "sample_id", "source_polygon_id", "longitude", "latitude",
+]
 
 
 def _load_training_dataframe(dataset_path: str) -> pd.DataFrame:

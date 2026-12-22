@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 import logging
 import json
 from src.api.auth import require_api_key
-from src.api.routes import analisis, estadisticas, modelo, parcelas, studio, upload
+from src.api.routes import analisis, cannabis_research, estadisticas, modelo, parcelas, studio, upload
 from src.api.database import SessionLocal
 from src.api.models_orm import StudioExperiment, StudioJob, StudioPrediction, StudioUser
 from src.api.studio_auth import hash_password, normalize_email
@@ -192,6 +192,7 @@ app.include_router(
     modelo.router, prefix="/modelo", tags=["Modelo"], dependencies=[Depends(require_api_key)]
 )
 app.include_router(studio.router)
+app.include_router(cannabis_research.router)
 
 
 @app.on_event("startup")

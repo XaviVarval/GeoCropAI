@@ -54,7 +54,12 @@ de cargar un JSON. Para desarrollo local la URI OAuth es exactamente
 
 La exportación grande de Sentinel-2 se envía como tarea de Earth Engine al Drive
 de la cuenta autorizada, dentro de `EarthEngine`; no se descarga en el navegador.
-El perfil de cerezo conserva su composite anual de 50 bandas.
+El perfil histórico de cerezo contiene 50 bandas Sentinel-2; existe además un
+perfil experimental de 60 variables Sentinel-2 + Sentinel-1. Para modelos
+entrenados con TESSERA, Studio prepara y alinea los embeddings al iniciar la
+predicción. El entrenamiento requiere previamente un dataset enriquecido con
+manifiesto verificado. Consulta la [guía TESSERA](experiments/cherry_tessera/README.md)
+y el [resultado de la prueba real](docs/research/TESSERA_PREDICCION_AUTOMATICA_2026-12-22.md).
 
 ## Documentación y normas
 

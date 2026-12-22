@@ -8,7 +8,7 @@ significados de "modelo" en el mismo paquete.
 from datetime import datetime, timezone
 
 from geoalchemy2 import Geometry
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, Date, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 
 from src.api.database import Base
@@ -115,6 +115,7 @@ class StudioLayer(Base):
     """Catálogo de capas GIS; el binario vive en el volumen de assets."""
 
     __tablename__ = "studio_layers"
+    __table_args__ = (UniqueConstraint("project_id", "id", name="uq_studio_layers_project_id_id"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     project_id = Column(Integer, ForeignKey("studio_projects.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -253,6 +254,73 @@ class StudioExperiment(Base):
     model_artifact_id = Column(String(64), ForeignKey("studio_artifacts.id", ondelete="SET NULL"), nullable=True)
     promoted = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class CannabisResearchSample(Base):
+    """Polígono de investigación en coordenadas pixel, ligado a una capa y checksum."""
+
+    __tablename__ = "cannabis_research_samples"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "layer_id"],
+            ["studio_layers.project_id", "studio_layers.id"],
+            ondelete="CASCADE",
+            name="fk_cannabis_sample_project_layer",
+        ),
+        CheckConstraint(
+            "class_label IN ('cannabis', 'otra_especie', 'sin_confirmar')",
+            name="ck_cannabis_sample_class_label",
+        ),
+        CheckConstraint(
+            "verification_status IN ('unverified', 'field_confirmed', 'reference')",
+            name="ck_cannabis_sample_verification_status",
+        ),
+        UniqueConstraint("project_id", "id", name="uq_cannabis_sample_project_id_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    project_id = Column(Integer, ForeignKey("studio_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    layer_id = Column(Integer, nullable=False, index=True)
+    created_by = Column(Integer, ForeignKey("studio_users.id", ondelete="SET NULL"), nullable=True)
+    class_label = Column(String(24), nullable=False)
+    species_name = Column(String(180), nullable=False)
+    verification_status = Column(String(24), nullable=False, default="unverified")
+    notes = Column(Text, nullable=False, default="")
+    geometry_pixel = Column(JSONB, nullable=False)
+    source_checksum_sha256 = Column(String(64), nullable=False, index=True)
+    source_metadata_manifest = Column(JSONB, nullable=False, default=dict)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class CannabisResearchScene(Base):
+    """Ficha de procedencia manual por proyecto y capa; no altera el TIFF fuente."""
+
+    __tablename__ = "cannabis_research_scenes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "layer_id"],
+            ["studio_layers.project_id", "studio_layers.id"],
+            ondelete="CASCADE",
+            name="fk_cannabis_scene_project_layer",
+        ),
+    )
+
+    project_id = Column(Integer, ForeignKey("studio_projects.id", ondelete="CASCADE"), primary_key=True)
+    layer_id = Column(Integer, primary_key=True)
+    sensor = Column(String(40), nullable=False, default="unknown")
+    product_identifier = Column(String(255), nullable=True)
+    acquisition_date = Column(Date, nullable=True)
+    processing_level = Column(String(80), nullable=True)
+    radiometric_unit = Column(String(32), nullable=False, default="unknown")
+    scale_factor = Column(Float, nullable=False, default=1.0)
+    additive_offset = Column(Float, nullable=False, default=0.0)
+    zero_is_nodata = Column(Boolean, nullable=False, default=False)
+    band_mapping = Column(JSONB, nullable=False, default=dict)
+    notes = Column(Text, nullable=False, default="")
+    source_checksum_sha256 = Column(String(64), nullable=False)
+    updated_by = Column(Integer, ForeignKey("studio_users.id", ondelete="SET NULL"), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 

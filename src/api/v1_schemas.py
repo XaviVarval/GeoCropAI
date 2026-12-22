@@ -83,6 +83,14 @@ class LayerRenameRequest(BaseModel):
     name: str = Field(min_length=1, max_length=180)
 
 
+class DatasetRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+
+
+class ExperimentRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+
+
 class BulkLayerDeleteRequest(BaseModel):
     layer_ids: list[int] = Field(min_length=1, max_length=100)
 
@@ -132,6 +140,11 @@ class TrainingRequest(BaseModel):
     dataset_id: int
     algorithm_id: str = Field(default="random_forest", min_length=2, max_length=64)
     classification_mode: Literal["binary", "multiclass"] = "binary"
+    feature_mode: Literal["sentinel_only", "sentinel_plus_tessera"] = "sentinel_only"
+    base_feature_contract: Literal[
+        "cerezo_sentinel2_50_v1",
+        "cerezo_sentinel2_sentinel1_60_v1",
+    ] | None = None
     selected_classes: list[str] | None = Field(default=None, min_length=2, max_length=255)
     target_column: str | None = Field(default=None, min_length=1, max_length=160)
     test_size: float = Field(default=0.30, gt=0.05, lt=0.5)
@@ -149,6 +162,7 @@ class ExperimentView(BaseModel):
     dataset_id: int
     job_id: str
     algorithm_id: str
+    display_name: str
     status: str
     parameters: dict[str, Any]
     metrics: dict[str, Any]
@@ -289,3 +303,5 @@ class GeeDatasetRequest(GeeStackRequest):
     points_per_feature: int = Field(default=17, ge=1, le=500)
     label_property: str = Field(default="ESPECIE", min_length=1, max_length=64)
     positive_label: str = Field(default="CEREZO", min_length=1, max_length=128)
+    include_spatial_metadata: bool = False
+    source_id_property: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")

@@ -27,13 +27,18 @@ from src.models.tuning import (
     run_auto_tuning,
 )
 from src.models.splitting import stratified_group_holdout_indices
+from src.models.feature_contracts import TESSERA_METADATA_COLUMNS, resolve_feature_names
 
 DEFAULT_DATASET_PATH = "data/raw/dataset_cerezo_SECTOR_2_2023_a_2024.csv"
 DEFAULT_MODEL_OUTPUT = "models/checkpoints/modelo_cerezo_rf.pkl"
 
 # Columnas de metadata exportadas por Earth Engine que no son features predictoras.
 GROUP_ID_COLUMN = "polygon_id"
-NON_FEATURE_COLUMNS = ["system:index", "especie_original", ".geo", GROUP_ID_COLUMN]
+NON_FEATURE_COLUMNS = [
+    "system:index", "especie_original", ".geo", GROUP_ID_COLUMN,
+    "sample_id", "source_polygon_id", "longitude", "latitude",
+    *sorted(TESSERA_METADATA_COLUMNS),
+]
 
 
 def _load_training_dataframe(dataset_path: str) -> pd.DataFrame:
@@ -53,6 +58,20 @@ def _polygon_group_ids(df: pd.DataFrame) -> np.ndarray | None:
     if normalized.eq("").any():
         raise ValueError(f"La columna '{GROUP_ID_COLUMN}' contiene identificadores vacíos.")
     return normalized.to_numpy(dtype=object)
+
+
+def validate_binary_target_values(target_values: Any, target_column: str) -> np.ndarray:
+    """Validate the exact 0/1 target contract before creating a training job."""
+    y_numeric = pd.to_numeric(target_values, errors="coerce")
+    if y_numeric.isna().any():
+        raise ValueError(f"El target '{target_column}' contiene valores nulos o no numéricos.")
+    unique_labels = set(y_numeric.astype(float).unique().tolist())
+    if unique_labels != {0.0, 1.0}:
+        raise ValueError(
+            f"El target '{target_column}' debe ser binario y estar codificado como 0/1; "
+            f"valores encontrados: {sorted(unique_labels)[:10]}"
+        )
+    return y_numeric.astype("int8").to_numpy()
 
 
 def _extract_features_labels(
@@ -93,16 +112,7 @@ def _extract_features_labels(
             "Corrige/imputa el CSV antes de entrenar para evitar resultados no reproducibles."
         )
 
-    y_numeric = pd.to_numeric(df[target_column], errors="coerce")
-    if y_numeric.isna().any():
-        raise ValueError(f"El target '{target_column}' contiene valores nulos o no numéricos.")
-    unique_labels = set(y_numeric.astype(float).unique().tolist())
-    if unique_labels != {0.0, 1.0}:
-        raise ValueError(
-            f"El target '{target_column}' debe ser binario y estar codificado como 0/1; "
-            f"valores encontrados: {sorted(unique_labels)[:10]}"
-        )
-    y = y_numeric.astype("int8").values
+    y = validate_binary_target_values(df[target_column], target_column)
     X = X_df.values.astype("float32")
     if not np.isfinite(X).all():
         raise ValueError("El dataset contiene valores infinitos en las features.")
@@ -144,6 +154,7 @@ def train_model(
     tuning_metric: str = "f1",
     progress_callback: Callable[[float, str], None] | None = None,
     feature_contract: str | None = None,
+    feature_contract_metadata: dict[str, Any] | None = None,
     **hyperparam_overrides: Any,
 ) -> dict:
     """
@@ -185,7 +196,17 @@ def train_model(
         config = yaml.safe_load(f)
 
     df = _load_training_dataframe(dataset_path)
-    X, y, feature_names = _extract_features_labels(df, target_column=target_column)
+    resolved_feature_names = resolve_feature_names(
+        df,
+        feature_contract=feature_contract,
+        target_column=target_column,
+        metadata_columns=NON_FEATURE_COLUMNS,
+    )
+    X, y, feature_names = _extract_features_labels(
+        df,
+        feature_names=resolved_feature_names,
+        target_column=target_column,
+    )
     groups = _polygon_group_ids(df)
 
     logger.info(f"Algoritmo: {model_type}  ·  Variables predictoras: {X.shape[1]}  ·  Muestras: {X.shape[0]}")
@@ -279,6 +300,9 @@ def train_model(
 
     model = create_model(model_type, **hyperparams)
     model.feature_contract = feature_contract
+    if feature_contract_metadata is not None and not isinstance(feature_contract_metadata, dict):
+        raise ValueError("feature_contract_metadata debe ser un objeto JSON")
+    model.feature_contract_metadata = dict(feature_contract_metadata or {})
     tuning_metadata: dict[str, Any]
     if auto_tune:
         report_progress(0.10, "Iniciando búsqueda de configuraciones")
@@ -344,6 +368,24 @@ def train_model(
         )
     else:
         decision_threshold = 0.5
+    group_decision_threshold = float(decision_threshold)
+    group_threshold_metadata: dict[str, Any] = {
+        "enabled": False,
+        "reason": "No hay grupos o partición de calibración parcelaria",
+        "selection_unit": "sample_threshold_fallback",
+    }
+    if groups_train is not None and calibration_indexes is not None:
+        group_decision_threshold, group_threshold_metadata = optimize_calibration_threshold(
+            estimator=model.model,
+            X_calibration=X_train[calibration_indexes],
+            y_calibration=y_train[calibration_indexes],
+            optimization_metric="f1",
+            calibration_metadata={
+                "protocol": "stratified_group_holdout_by_polygon",
+                "group_column": GROUP_ID_COLUMN,
+            },
+            groups=groups_train[calibration_indexes],
+        )
     report_progress(0.90, "Evaluando el modelo con datos reservados")
     metrics_threshold_050 = model.evaluate(X_test, y_test)
     test_probabilities = model.predict_proba(X_test)
@@ -373,6 +415,10 @@ def train_model(
         class_distribution=class_distribution,
         feature_importances=train_metrics.get("feature_importances", {}),
         validation_metadata=validation_metadata,
+        test_group_ids=groups[test_indexes] if groups is not None else None,
+        group_threshold=group_decision_threshold,
+        group_threshold_selection=group_threshold_metadata,
+        group_column=GROUP_ID_COLUMN,
         **source_labels,
     )
     test_metrics["validation_protocol"] = validation_metadata["protocol"]

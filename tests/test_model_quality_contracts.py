@@ -16,6 +16,7 @@ from rasterio.transform import from_origin
 from src.api.routes.studio import _valid_prediction_pixel_mask
 from src.models.base import BaseCherryModel
 from src.models.reporting import build_training_report
+from src.models.train import _extract_features_labels
 from src.models.portable import load_portable_model
 from src.models.spatial_evaluation import evaluate_probability_raster
 from scripts.export_portable_model import export_bundle
@@ -97,6 +98,67 @@ def test_training_report_handles_single_class_without_claiming_auc() -> None:
     assert report["threshold"]["adjusted"]["roc_auc"] is None
     assert report["charts"]["roc"]["points"] == []
     assert report["validation"]["test_class_support"] == {"0": 2}
+
+
+def test_training_report_adds_parcel_metrics_from_grouped_test_samples() -> None:
+    report = build_training_report(
+        y_train=np.asarray([0, 1, 0, 1]),
+        y_test=np.asarray([1, 1, 0, 0, 1, 1, 0, 0]),
+        probabilities=np.asarray([0.8, 0.9, 0.2, 0.4, 0.6, 0.7, 0.1, 0.2]),
+        threshold=0.5,
+        threshold_selection={"enabled": True},
+        random_state=9,
+        test_size=0.3,
+        class_distribution={"0": 4, "1": 4},
+        test_group_ids=np.asarray(["a", "a", "b", "b", "c", "c", "d", "d"]),
+        group_threshold=0.35,
+        group_threshold_selection={"enabled": True, "selection_unit": "group_mean_probability"},
+        group_column="polygon_id",
+    )
+
+    parcels = report["group_metrics"]
+    assert parcels["group_column"] == "polygon_id"
+    assert parcels["aggregation"] == "mean_probability"
+    assert parcels["groups"] == 4
+    assert parcels["average_precision"] == pytest.approx(1.0)
+    assert parcels["metrics_at_threshold"]["threshold"] == pytest.approx(0.35)
+    assert parcels["threshold_selection"]["selection_unit"] == "group_mean_probability"
+    assert parcels["metrics_at_threshold"]["confusion"] == {"tn": 2, "fp": 0, "fn": 0, "tp": 2}
+
+
+def test_training_report_rejects_groups_with_mixed_reference_labels() -> None:
+    with pytest.raises(ValueError, match="una sola etiqueta"):
+        build_training_report(
+            y_train=np.asarray([0, 1]),
+            y_test=np.asarray([0, 1]),
+            probabilities=np.asarray([0.2, 0.8]),
+            threshold=0.5,
+            threshold_selection={"enabled": False},
+            random_state=9,
+            test_size=0.3,
+            class_distribution={"0": 1, "1": 1},
+            test_group_ids=np.asarray(["same", "same"]),
+        )
+
+
+def test_spatial_research_metadata_is_not_used_as_model_features() -> None:
+    import pandas as pd
+
+    frame = pd.DataFrame({
+        "spectral_band": [0.2, 0.8],
+        "clase": [0, 1],
+        "polygon_id": [10, 11],
+        "sample_id": ["p10|a", "p11|b"],
+        "source_polygon_id": ["p10", "p11"],
+        "longitude": [-72.0, -72.1],
+        "latitude": [-34.0, -34.1],
+    })
+
+    matrix, labels, feature_names = _extract_features_labels(frame)
+
+    assert feature_names == ["spectral_band"]
+    assert matrix.shape == (2, 1)
+    assert labels.tolist() == [0, 1]
 
 
 def test_legacy_random_forest_bundle_round_trips_without_pickle_on_api_path(tmp_path: Path) -> None:

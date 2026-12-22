@@ -734,11 +734,22 @@ def test_prediction_vectorizer_v2_export_reporting_structural_determinism(
     second_gdf = second.gdf.copy(deep=True)
     first_gdf["pipeline_time_seconds"] = 0.0
     second_gdf["pipeline_time_seconds"] = 0.0
+    # Timestamps describe each run; they are not part of structural determinism.
+    first_gdf["processing_date"] = "normalized"
+    second_gdf["processing_date"] = "normalized"
     assert_geodataframes_equal(first_gdf, second_gdf)
     assert first.processing_log == second.processing_log
     assert tuple(first.generated_files) == tuple(second.generated_files)
     assert tuple(first.report_files) == tuple(second.report_files)
-    assert_summary_semantically_equal(first.summary, second.summary)
+    first_summary = dict(first.summary)
+    second_summary = dict(second.summary)
+    first_summary["processing_statistics"] = {
+        key: 0.0 for key in PROCESSING_STATISTIC_KEYS
+    }
+    second_summary["processing_statistics"] = {
+        key: 0.0 for key in PROCESSING_STATISTIC_KEYS
+    }
+    assert_summary_semantically_equal(first_summary, second_summary)
 
 
 def test_prediction_vectorizer_v2_export_reporting_allowed_side_effects_only(

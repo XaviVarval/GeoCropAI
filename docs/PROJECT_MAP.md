@@ -33,7 +33,7 @@ flowchart LR
 | web/ | SPA React/TypeScript de GeoCrop Studio. |
 | src/api/main.py y src/api/routes/ | API, autenticación, proyectos, capas, GEE, entrenamiento y predicción. |
 | src/data/gee_oauth.py | OAuth por usuario para Earth Engine y el Drive asociado. |
-| src/data/gee_studio.py y src/data/gee_common.py | CSV y exportación anual del composite Sentinel-2 de 50 bandas; salida automática o solicitud de un COG único a Drive. |
+| src/data/gee_studio.py y src/data/gee_common.py | CSV y exportación anual Sentinel de 50 o 60 variables; salida automática o solicitud de un COG único a Drive. |
 | src/data/raster_mosaic.py | Validación y mosaico de teselas GeoTIFF para predicción. |
 | src/models/ | Modelos usados por trabajos de entrenamiento y predicción del Studio. |
 | src/api/database.py, src/api/models_orm.py y db/ | Postgres, modelos ORM y migraciones. |
@@ -55,7 +55,11 @@ del framework GeoCropAI; no representan el flujo principal de la SPA.
 | scripts/geocropai_import_model.py | Importa un candidato vendorizado como subproceso. |
 | scripts/geocropai_run_batch.py | Compatibilidad batch; no es la ruta del mapa de Studio. |
 | geocropai_vendor/ | Framework vendorizado que Docker monta y algunas herramientas ejecutan aislado. No archivar como un bloque. |
-| experiments/ | Investigación y validación; no se carga como runtime web. |
+| experiments/ | Investigación y validación; los módulos de preparación TESSERA también se usan en la API de predicción. |
+
+La línea de Cannabis tiene un módulo de investigación separado en Studio, con
+anotación y extracción espectral. La detección satelital sigue en investigación
+y requiere validación independiente; ver [estado](PROJECT_STATUS.md).
 
 predict.py y prediction_vectorizer.py estaban clasificados como wrappers
 deprecated/no operacionales. Se conservaron en
@@ -74,8 +78,8 @@ El inventario completo, incluidos archivos ocultos y entrypoints, está en
 | legacy/ | Archivo histórico físico y paquete Python de compatibilidad | Contiene código retirado, backups, cachés, documentación y experimentos históricos. Consultar `legacy/README.md`. Tests/shadow y Compose requieren conservar esta ruta. |
 | secrets/ y .env | Secretos locales | No compartir ni mover; están excluidos de Git/Docker. |
 | assets/ | Recursos gráficos del producto | Se conservan en su ubicación. |
-| Bóveda GeocropAI/ | Bóveda de conocimiento Obsidian | No es runtime. Conservar el material del usuario; actualizar las notas fuente de forma dirigida mientras existan decenas de miles de notas generadas. |
-| graphify-out/ | Índice generado de código y documentos | No es runtime. `graph.json` se regeneró el 2026-11-19 sin clustering (153076 nodos, 304313 aristas); `GRAPH_REPORT.md` y `graph.html` conservan el snapshot anterior de comunidades. |
+| `../GeoCrop_Boveda/` | Bóveda de conocimiento Obsidian, hermana del repositorio | No es runtime. Entrada: `00 - Inicio GeoCropAI.md`; mantener las notas fuente y el canvas de módulos. |
+| graphify-out/ | Índice generado de código | No es runtime. `graph.json` se regeneró el 2026-12-12 con AST, sin clustering (5386 nodos, 13476 aristas); documentos y bibliotecas se resumen en la bóveda. |
 | docs/ | Documentación vigente | Historiales, auditorías y manuales anteriores se movieron a `legacy/documentation/`; `docs/README.md` mantiene el índice. |
 | experiments/ | Investigación vigente | Conserva `active/` y `validation/`; `historical/` se archivó en `legacy/experiments/`. |
 | scripts/ | Utilidades operativas/CLI | Se conservan: algunos servicios las invocan como subprocesos. |

@@ -1,0 +1,2 @@
+docker/*.sh text eol=lf
+tests/test_api.py text eol=lf

@@ -1,5 +1,7 @@
 # GeoCropAI - Contexto para agentes (framework Python/CLI)
 
+> Actualización 2026-12-22: GeoCrop Studio prepara TESSERA automáticamente durante la predicción con un modelo combinado; el entrenamiento requiere previamente un dataset enriquecido con manifiesto. La prueba real y los límites están en [predicción automática](research/TESSERA_PREDICCION_AUTOMATICA_2026-12-22.md). El contenido histórico inferior debe interpretarse según su fecha.
+
 Fecha: 2026-11-19
 
 > La plataforma web vigente es GeoCrop Studio. Este documento cubre el
@@ -24,20 +26,29 @@ Este proyecto mantiene un contexto vivo para que los siguientes chats y agentes
 puedan retomar el trabajo sin volver a cargar todo el repositorio:
 
 1. Leer primero este archivo y `docs/CONTEXT_GRAPH.md`.
-2. Consultar `tasks/plan.md` y `tasks/todo.md` solo para el trabajo pendiente.
+2. Consultar `docs/PROJECT_STATUS.md` y `docs/ROADMAP.md` para estado y trabajo pendiente; los antiguos `tasks/plan.md` y `tasks/todo.md` no están en el checkout actual.
 3. Mantener actualizado el grafo fuente compacto en `docs/CONTEXT_GRAPH.md`.
 4. Registrar cada ciclo significativo en la bóveda
-   `Bóveda GeocropAI/00 - Contexto vivo GeoCropAI.md`.
-5. Cuando haya cambios estructurales, regenerar `graphify-out/` con `graphify`.
-   Actualizar directamente las notas fuente de Obsidian relevantes. No repetir
-   una exportación integral de la bóveda mientras las notas generadas no estén
-   excluidas: esa exportación previa superó ocho minutos y contiene decenas de
-   miles de archivos.
+   `../GeoCrop_Boveda/00 - Inicio GeoCropAI.md`.
+5. Cuando haya cambios estructurales, actualizar `graphify-out/` con `graphify`.
+   Actualizar directamente las notas fuente de Obsidian relevantes. La vista
+   exportada en la bóveda nueva se limita a módulos y clases principales para
+   evitar una exportación integral de miles de símbolos.
 
 El grafo y la nota de Obsidian son índices de continuidad, no una copia del
 código. Deben contener decisiones, estado, riesgos y próximos pasos; los
 detalles de implementación permanecen en el repositorio y en los documentos
 fuente enlazados.
+
+La planificación de la investigación de Cannabis está en
+`docs/research/PLAN_TRABAJO_V1.md`, con la crítica en
+`docs/research/REVISION_CRITICA.md`. Son documentos históricos; consultar
+`docs/PROJECT_STATUS.md` y la bóveda para el estado y autorizaciones actuales.
+
+La arquitectura objetivo es un módulo espectral autónomo dentro de GeoCropAI,
+con contratos propios, separado de las rutas y los contratos de cerezo. Los
+dos datasets de Cannabis formarán un catálogo maestro con origen preservado;
+no se mezclan numéricamente hasta establecer comparabilidad.
 
 ## Estado operacional actual
 

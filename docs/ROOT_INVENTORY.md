@@ -44,8 +44,8 @@ ahí se concentran las implementaciones retiradas y otros elementos archivados.
 | `ground_truth/` | Referencias científicas | Shapefile de referencia para evaluación espacial; conservar íntegro. |
 | `logs/` | Salida de ejecución configurada | Directorio usado por `config.py`; estaba vacío al auditarlo. Se conserva porque el CLI escribe ahí. |
 | `secrets/` | Credenciales locales | Compose monta las credenciales GEE en solo lectura; ignorado por Git y Docker. No inspeccionar ni compartir. |
-| `Bóveda GeocropAI/` | Conocimiento del usuario | Bóveda Obsidian. Se conserva íntegra; la nota de contexto vivo se actualiza de forma dirigida. |
-| `graphify-out/` | Índice generado de conocimiento | Usado para explorar relaciones del código/documentación. No es runtime; se excluye de Docker. El estado de `graph.json` se registra en `docs/CONTEXT_GRAPH.md`. |
+| `../GeoCrop_Boveda/` | Conocimiento del usuario | Bóveda Obsidian externa al repositorio. Su entrada es `00 - Inicio GeoCropAI.md`. |
+| `graphify-out/` | Índice generado de código | Usado para explorar relaciones estructurales del código. No es runtime; se excluye de Docker. El estado del grafo actual se registra en `../GeoCrop_Boveda/00 - Inicio GeoCropAI.md`. |
 | `legacy/` | Archivo histórico único y paquete de compatibilidad | Contiene código V1, respaldos, cachés, documentación y experimentos archivados. La ruta Python se requiere para el shim V1 usado por caracterización/shadow; Compose la monta en solo lectura. No añadir nuevas funciones aquí. |
 
 ## Carpetas retiradas de la raíz

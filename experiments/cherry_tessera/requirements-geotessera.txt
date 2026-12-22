@@ -1,0 +1,2 @@
+# Optional data-extraction environment only. Do not add this to requirements.txt.
+geotessera==0.11.1

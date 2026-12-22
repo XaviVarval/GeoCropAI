@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import stat
+import os
 import struct
 import zipfile
 from pathlib import Path
@@ -208,6 +209,8 @@ def test_explains_missing_grid_coverage_with_missing_pixel_count(tmp_path: Path,
 
 @pytest.mark.parametrize("name", ["../escape.tif", "/absolute.tif", "C:/drive.tif", "a\\b.tif"])
 def test_rejects_unsafe_member_paths(tmp_path: Path, name: str) -> None:
+    if os.name == "nt" and "\\" in name:
+        pytest.skip("zipfile normalizes backslashes to separators on Windows")
     archive = _archive(tmp_path / "unsafe.zip", [(name, _tile(100, 204, 1))])
     with pytest.raises(ValueError, match="path"):
         build_raster_mosaic(archive, tmp_path / "output", max_uncompressed_bytes=100_000)
@@ -236,6 +239,8 @@ def test_rejects_archive_with_only_directories(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("name", ["../escape/", "/absolute/", "a\\b/"])
 def test_rejects_unsafe_directory_paths(tmp_path: Path, name: str) -> None:
+    if os.name == "nt" and "\\" in name:
+        pytest.skip("zipfile normalizes backslashes to separators on Windows")
     archive = _archive(tmp_path / "unsafe.zip", [(name, b""), ("tile.tif", _tile(100, 204, 1))])
     with pytest.raises(ValueError, match="path"):
         build_raster_mosaic(archive, tmp_path / "raster", max_uncompressed_bytes=100_000)
