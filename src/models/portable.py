@@ -14,6 +14,11 @@ from typing import Any
 
 import numpy as np
 
+from src.models.feature_contracts import (
+    WORLDVIEW3_VNIR_MULTI8,
+    WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES,
+)
+
 PORTABLE_FORMAT = "geocropai-portable-model"
 PORTABLE_SCHEMA_VERSION = 1
 MAX_BUNDLE_BYTES = 320 * 1024 * 1024
@@ -28,7 +33,20 @@ _ALLOWED_MODEL_FORMATS = {
 }
 CHERRY_FEATURE_CONTRACT = "cerezo_sentinel2_50_v1"
 RADAR_FEATURE_CONTRACT = "cerezo_sentinel2_sentinel1_60_v1"
-FEATURE_CONTRACTS = {CHERRY_FEATURE_CONTRACT: 50, RADAR_FEATURE_CONTRACT: 60}
+FEATURE_CONTRACTS = {
+    CHERRY_FEATURE_CONTRACT: 50,
+    RADAR_FEATURE_CONTRACT: 60,
+    WORLDVIEW3_VNIR_MULTI8: len(WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES),
+}
+
+
+def _validate_profile_feature_names(contract: str, feature_names: list[str]) -> None:
+    """Fail closed for sensor profiles whose band identity and order are fixed."""
+    if contract == WORLDVIEW3_VNIR_MULTI8 and tuple(feature_names) != WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES:
+        raise ValueError(
+            "El contrato WV-3 VNIR Multi-8 requiere WV3_Coastal, WV3_Blue, WV3_Green, "
+            "WV3_Yellow, WV3_Red, WV3_RedEdge, WV3_NIR1 y WV3_NIR2 en ese orden."
+        )
 
 
 @dataclass
@@ -205,6 +223,7 @@ def _valid_manifest_and_members(archive: zipfile.ZipFile) -> tuple[dict[str, Any
         or len(set(normalized_features)) != len(normalized_features)
     ):
         raise ValueError("feature_names debe coincidir con las bandas del contrato y contener nombres únicos incluso al ignorar mayúsculas")
+    _validate_profile_feature_names(contract, features)
     if expected_member not in by_name:
         raise ValueError("El ZIP no contiene el archivo de modelo declarado")
     member = by_name[expected_member]
@@ -236,6 +255,13 @@ def _valid_manifest_and_members(archive: zipfile.ZipFile) -> tuple[dict[str, Any
             or any(not valid_label(label) for label in classes)
             or classes[0] == classes[1] or positive not in classes):
             raise ValueError("El manifiesto binario debe declarar explícitamente sus clases y clase positiva")
+        class_names = manifest.get("class_names")
+        if class_names is not None and (
+            not isinstance(class_names, list) or len(class_names) != 2
+            or any(not isinstance(name, str) or not name.strip() or len(name) > 160 for name in class_names)
+            or len(set(class_names)) != len(class_names)
+        ):
+            raise ValueError("Los nombres de clase binarios deben ser dos etiquetas únicas")
     elif mode == "multiclass":
         class_names = manifest.get("class_names")
         if (not isinstance(classes, list) or not 2 <= len(classes) <= 256

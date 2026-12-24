@@ -34,9 +34,10 @@ DEFAULT_MODEL_OUTPUT = "models/checkpoints/modelo_cerezo_rf.pkl"
 
 # Columnas de metadata exportadas por Earth Engine que no son features predictoras.
 GROUP_ID_COLUMN = "polygon_id"
+SPATIAL_GROUP_ID_COLUMN = "spatial_group"
 NON_FEATURE_COLUMNS = [
     "system:index", "especie_original", ".geo", GROUP_ID_COLUMN,
-    "sample_id", "source_polygon_id", "longitude", "latitude",
+    SPATIAL_GROUP_ID_COLUMN, "sample_id", "source_polygon_id", "longitude", "latitude",
     *sorted(TESSERA_METADATA_COLUMNS),
 ]
 
@@ -58,6 +59,21 @@ def _polygon_group_ids(df: pd.DataFrame) -> np.ndarray | None:
     if normalized.eq("").any():
         raise ValueError(f"La columna '{GROUP_ID_COLUMN}' contiene identificadores vacíos.")
     return normalized.to_numpy(dtype=object)
+
+
+def _training_group_info(df: pd.DataFrame) -> tuple[np.ndarray | None, str | None]:
+    """Prefer spatial blocks when supplied, otherwise retain polygon grouping."""
+    for column in (SPATIAL_GROUP_ID_COLUMN, GROUP_ID_COLUMN):
+        if column not in df.columns:
+            continue
+        values = df[column]
+        if values.isna().any():
+            raise ValueError(f"La columna '{column}' contiene identificadores vacíos.")
+        normalized = values.astype(str).str.strip()
+        if normalized.eq("").any():
+            raise ValueError(f"La columna '{column}' contiene identificadores vacíos.")
+        return normalized.to_numpy(dtype=object), column
+    return None, None
 
 
 def validate_binary_target_values(target_values: Any, target_column: str) -> np.ndarray:
@@ -207,7 +223,7 @@ def train_model(
         feature_names=resolved_feature_names,
         target_column=target_column,
     )
-    groups = _polygon_group_ids(df)
+    groups, group_column = _training_group_info(df)
 
     logger.info(f"Algoritmo: {model_type}  ·  Variables predictoras: {X.shape[1]}  ·  Muestras: {X.shape[0]}")
     report_progress(0.08, "Preparando variables y particiones")
@@ -224,16 +240,20 @@ def train_model(
             groups,
             test_size=resolved_test_size,
             random_state=resolved_random_state,
+            allow_mixed_groups=group_column == SPATIAL_GROUP_ID_COLUMN,
         )
         X_train, X_test = X[train_indexes], X[test_indexes]
         y_train, y_test = y[train_indexes], y[test_indexes]
         groups_train = groups[train_indexes]
         validation_metadata = {
             **split_metadata,
-            "group_column": GROUP_ID_COLUMN,
-            "scope": "internal_polygon_holdout",
+            "group_column": group_column,
+            "scope": "internal_spatial_block_holdout" if group_column == SPATIAL_GROUP_ID_COLUMN else "internal_polygon_holdout",
             "warning": (
-                "Los puntos de cada polígono se mantuvieron juntos entre train y test. "
+                "Todos los puntos del mismo bloque espacial se mantuvieron juntos entre train y test. "
+                "La validación es interna y no sustituye una evaluación independiente en otra región o sensor."
+                if group_column == SPATIAL_GROUP_ID_COLUMN
+                else "Los puntos de cada polígono se mantuvieron juntos entre train y test. "
                 "Esto reduce la fuga entre muestras de una parcela, pero no sustituye la validación "
                 "con etiquetas de terreno independientes; parcelas cercanas aún pueden compartir señales."
             ),
@@ -255,7 +275,7 @@ def train_model(
             "actual_test_fraction": float(len(y_test) / len(y)),
             "group_column": None,
             "warning": (
-                f"Este CSV no incluye '{GROUP_ID_COLUMN}'. La división aleatoria puede poner puntos "
+                f"Este CSV no incluye '{GROUP_ID_COLUMN}' ni '{SPATIAL_GROUP_ID_COLUMN}'. La división aleatoria puede poner puntos "
                 "de una misma parcela en train y test, por lo que sus métricas pueden ser optimistas. "
                 "Genera un dataset nuevo con GEE o agrega un identificador de polígono fiable."
             ),
@@ -275,6 +295,7 @@ def train_model(
             if groups_train is not None:
                 fit_indexes, calibration_indexes, calibration_metadata = stratified_group_holdout_indices(
                     y_train, groups_train, test_size=0.20, random_state=resolved_random_state,
+                    allow_mixed_groups=group_column == SPATIAL_GROUP_ID_COLUMN,
                 )
             else:
                 fit_indexes, calibration_indexes = train_test_split(
@@ -288,7 +309,7 @@ def train_model(
             calibration_metadata = {
                 "enabled": False,
                 "reason": f"No se pudo reservar una partición para el umbral: {exc}",
-                "protocol": ("stratified_group_holdout_by_polygon" if groups_train is not None
+                "protocol": ("stratified_group_holdout_by_spatial_block" if group_column == SPATIAL_GROUP_ID_COLUMN else "stratified_group_holdout_by_polygon" if groups_train is not None
                              else "stratified_random_row_calibration"),
             }
             fit_indexes = np.arange(len(y_train))
@@ -324,6 +345,7 @@ def train_model(
             scoring=tuning_metric,
             random_state=resolved_random_state,
             groups=groups_fit,
+            allow_mixed_groups=group_column == SPATIAL_GROUP_ID_COLUMN,
             progress_callback=report_search_progress if progress_callback is not None else None,
         )
         report_progress(0.72, "Ajustando el modelo final y comparando la referencia")
@@ -374,15 +396,15 @@ def train_model(
         "reason": "No hay grupos o partición de calibración parcelaria",
         "selection_unit": "sample_threshold_fallback",
     }
-    if groups_train is not None and calibration_indexes is not None:
+    if groups_train is not None and calibration_indexes is not None and group_column == GROUP_ID_COLUMN:
         group_decision_threshold, group_threshold_metadata = optimize_calibration_threshold(
             estimator=model.model,
             X_calibration=X_train[calibration_indexes],
             y_calibration=y_train[calibration_indexes],
             optimization_metric="f1",
             calibration_metadata={
-                "protocol": "stratified_group_holdout_by_polygon",
-                "group_column": GROUP_ID_COLUMN,
+                "protocol": "stratified_group_holdout_by_spatial_block" if group_column == SPATIAL_GROUP_ID_COLUMN else "stratified_group_holdout_by_polygon",
+                "group_column": group_column,
             },
             groups=groups_train[calibration_indexes],
         )
@@ -415,10 +437,12 @@ def train_model(
         class_distribution=class_distribution,
         feature_importances=train_metrics.get("feature_importances", {}),
         validation_metadata=validation_metadata,
-        test_group_ids=groups[test_indexes] if groups is not None else None,
+        # Spatial blocks may contain both labels. They are valid split groups,
+        # but cannot be aggregated as one parcel-level truth label.
+        test_group_ids=groups[test_indexes] if groups is not None and group_column == GROUP_ID_COLUMN else None,
         group_threshold=group_decision_threshold,
         group_threshold_selection=group_threshold_metadata,
-        group_column=GROUP_ID_COLUMN,
+        group_column=group_column or GROUP_ID_COLUMN,
         **source_labels,
     )
     test_metrics["validation_protocol"] = validation_metadata["protocol"]
@@ -439,7 +463,7 @@ def train_model(
         "optimize_threshold": bool(optimize_threshold),
         "tuning_metric": tuning_metric,
         "validation_protocol": validation_metadata["protocol"],
-        "group_column": GROUP_ID_COLUMN if groups is not None else None,
+        "group_column": group_column,
         "group_count": int(len(set(groups.tolist()))) if groups is not None else None,
     }
 
@@ -479,10 +503,11 @@ def evaluate_model(
     """
     df = _load_training_dataframe(dataset_path)
     X, y, _ = _extract_features_labels(df, feature_names=model.feature_names)
-    groups = _polygon_group_ids(df)
+    groups, group_column = _training_group_info(df)
     if groups is not None:
         _train_indexes, test_indexes, split_metadata = stratified_group_holdout_indices(
             y, groups, test_size=test_size, random_state=random_state,
+            allow_mixed_groups=group_column == SPATIAL_GROUP_ID_COLUMN,
         )
         X_test, y_test = X[test_indexes], y[test_indexes]
     else:
@@ -491,7 +516,7 @@ def evaluate_model(
         )
         split_metadata = {
             "protocol": "stratified_random_row_holdout_legacy",
-            "warning": f"El CSV no incluye '{GROUP_ID_COLUMN}'; la evaluación puede compartir parcelas entre train y test.",
+            "warning": f"El CSV no incluye '{GROUP_ID_COLUMN}' ni '{SPATIAL_GROUP_ID_COLUMN}'; la evaluación puede compartir parcelas entre train y test.",
         }
     metrics = model.evaluate(X_test, y_test)
     split_metadata = {

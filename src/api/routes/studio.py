@@ -91,6 +91,7 @@ from src.api.v1_schemas import (
     ModelArtifactView,
     ModelEvaluationRequest,
     ProjectCreate,
+    ProjectRenameRequest,
     ProjectView,
     RegisterRequest,
     ServiceStatus,
@@ -787,6 +788,29 @@ def create_project(
     return project
 
 
+@router.patch("/projects/{project_id}", response_model=ProjectView)
+def rename_project(
+    project_id: int,
+    request: ProjectRenameRequest,
+    user: StudioUser = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    project = _project_for_user(db, project_id, user)
+    if project.owner_id != user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo el propietario puede cambiar el nombre del proyecto")
+    name = request.name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El nombre debe tener al menos dos caracteres")
+    project.name = name
+    try:
+        db.commit()
+        db.refresh(project)
+    except Exception:
+        db.rollback()
+        raise
+    return project
+
+
 @router.get("/projects/{project_id}/layers", response_model=list[LayerView])
 def list_layers(
     project_id: int,
@@ -1262,11 +1286,11 @@ async def upload_dataset(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="El CSV no contiene filas o columnas")
 
         resolved_target = target_column.strip() if target_column else next(
-            (candidate for candidate in ("target", "label", "clase", "class", "especie") if candidate in frame.columns), None
+            (candidate for candidate in ("target", "label", "clase", "class", "especie", "is_hemp") if candidate in frame.columns), None
         )
         if resolved_target and resolved_target not in frame.columns:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"La columna target '{resolved_target}' no existe")
-        dataset_group_columns = {"polygon_id"}
+        dataset_group_columns = {"polygon_id", "spatial_group"}
         dataset_metadata_columns = {
             "system:index", "especie_original", ".geo", "sample_id", "source_polygon_id", "longitude", "latitude",
         }
@@ -1284,10 +1308,11 @@ async def upload_dataset(
             "target_column": resolved_target,
             "duplicate_rows_sample": int(frame.duplicated().sum()),
         }
-        if "polygon_id" in frame.columns:
-            profile["group_column"] = "polygon_id"
-            profile["group_count_sample"] = int(frame["polygon_id"].nunique(dropna=True))
-            profile["grouped_validation_ready"] = bool(frame["polygon_id"].notna().all())
+        group_column = "spatial_group" if "spatial_group" in frame.columns else "polygon_id" if "polygon_id" in frame.columns else None
+        if group_column:
+            profile["group_column"] = group_column
+            profile["group_count_sample"] = int(frame[group_column].nunique(dropna=True))
+            profile["grouped_validation_ready"] = bool(frame[group_column].notna().all())
         if "especie_original" in frame.columns:
             profile["source_label_distribution"] = {str(key): int(value) for key, value in frame["especie_original"].value_counts().head(255).items()}
         if resolved_target:
@@ -3490,7 +3515,11 @@ def _gee_drive_export_prefix(
     """Devuelve un nombre legible y único para los TIFF generados en Drive."""
     source_slug = re.sub(r"[^a-z0-9_-]+", "_", source_name.strip().lower()).strip("_-")
     source_slug = re.sub(r"[_-]+", "_", source_slug)[:32].strip("._-") or "zona"
-    profile = "s2s1_60b" if feature_contract == "cerezo_sentinel2_sentinel1_60_v1" else "s2_50b"
+    profile = {
+        "cerezo_sentinel2_sentinel1_60_v1": "s2s1_60b",
+        "eurocrops_hemp_sentinel2_7b_v1": "eurocrops_s2_7b",
+        "eurocrops_hemp_sentinel2_matros_8b_v1": "eurocrops_matros_8b",
+    }.get(feature_contract, "s2_50b")
     timestamp = created_at or datetime.now(timezone.utc)
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
@@ -3935,7 +3964,7 @@ def _run_gee_dataset_job(
         frame = pd.read_csv(target, nrows=DATASET_PROFILE_MAX_ROWS)
         if frame.empty or len(frame.columns) == 0:
             raise ValueError("Earth Engine devolvió un CSV vacío")
-        dataset_group_columns = {"polygon_id"}
+        dataset_group_columns = {"polygon_id", "spatial_group"}
         dataset_metadata_columns = {
             "system:index", "especie_original", ".geo", "source_polygon_id", "sample_id", "longitude", "latitude",
         }
@@ -3955,10 +3984,11 @@ def _run_gee_dataset_job(
             "target_column": "clase" if "clase" in frame.columns else None,
             "class_distribution": {str(key): int(value) for key, value in distribution.items()},
         }
-        if "polygon_id" in frame.columns:
-            profile["group_column"] = "polygon_id"
-            profile["group_count_sample"] = int(frame["polygon_id"].nunique(dropna=True))
-            profile["grouped_validation_ready"] = bool(frame["polygon_id"].notna().all())
+        group_column = "spatial_group" if "spatial_group" in frame.columns else "polygon_id" if "polygon_id" in frame.columns else None
+        if group_column:
+            profile["group_column"] = group_column
+            profile["group_count_sample"] = int(frame[group_column].nunique(dropna=True))
+            profile["grouped_validation_ready"] = bool(frame[group_column].notna().all())
         if "especie_original" in frame.columns:
             profile["source_label_distribution"] = {str(key): int(value) for key, value in frame["especie_original"].value_counts().head(255).items()}
         digest = hashlib.sha256()

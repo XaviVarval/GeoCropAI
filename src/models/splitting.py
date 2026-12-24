@@ -8,7 +8,7 @@ import numpy as np
 from sklearn.model_selection import StratifiedGroupKFold
 
 
-def groups_per_class(y: Any, groups: Any) -> dict[int, int]:
+def groups_per_class(y: Any, groups: Any, *, allow_mixed_groups: bool = False) -> dict[int, int]:
     labels = np.asarray(y).reshape(-1)
     group_ids = np.asarray(groups, dtype=object).reshape(-1)
     if labels.size != group_ids.size:
@@ -17,14 +17,16 @@ def groups_per_class(y: Any, groups: Any) -> dict[int, int]:
     for label, group_id in zip(labels, group_ids):
         classes_by_group.setdefault(str(group_id), set()).add(int(label))
     mixed_groups = [group_id for group_id, classes in classes_by_group.items() if len(classes) > 1]
-    if mixed_groups:
+    if mixed_groups and not allow_mixed_groups:
         raise ValueError(
             "Un mismo polygon_id contiene etiquetas positivas y negativas. "
-            "Revisa la asignación de clase o usa un identificador único por polígono."
+            "Revisa la asignación de clase o, si el identificador representa una zona espacial, "
+            "habilita explícitamente grupos con clases mixtas."
         )
     result: dict[int, set[str]] = {}
     for group_id, classes in classes_by_group.items():
-        result.setdefault(next(iter(classes)), set()).add(group_id)
+        for label in classes:
+            result.setdefault(label, set()).add(group_id)
     return {label: len(values) for label, values in result.items()}
 
 
@@ -35,11 +37,12 @@ def stratified_group_holdout_indices(
     test_size: float,
     random_state: int,
     max_splits: int = 5,
+    allow_mixed_groups: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Split whole polygon groups while keeping both binary classes represented.
+    """Split whole polygon or spatial groups while keeping both classes represented.
 
-    The requested fraction is approximate because a polygon and all of its
-    sampled points must stay in one partition.
+    Mixed labels are valid only for broad spatial blocks, never polygon IDs.
+    Every row in a group remains in the same partition.
     """
 
     labels = np.asarray(y).reshape(-1)
@@ -51,7 +54,7 @@ def stratified_group_holdout_indices(
     if np.unique(labels).size != 2:
         raise ValueError("La separación por polígono requiere las dos clases del dataset.")
 
-    support = groups_per_class(labels, group_ids)
+    support = groups_per_class(labels, group_ids, allow_mixed_groups=allow_mixed_groups)
     available = min(support.values(), default=0)
     if available < 2:
         raise ValueError(
@@ -78,7 +81,11 @@ def stratified_group_holdout_indices(
             if train_groups.intersection(test_groups):
                 raise RuntimeError("La partición por polígono filtró grupos entre train y test.")
             return train_indexes, test_indexes, {
-                "protocol": "stratified_group_holdout_by_polygon",
+                "protocol": (
+                    "stratified_group_holdout_by_spatial_block"
+                    if allow_mixed_groups
+                    else "stratified_group_holdout_by_polygon"
+                ),
                 "requested_test_fraction": float(test_size),
                 "actual_test_fraction": float(len(test_indexes) / labels.size),
                 "folds_used": int(n_splits),

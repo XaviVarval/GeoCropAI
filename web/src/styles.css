@@ -774,3 +774,49 @@ input:focus, textarea:focus, select:focus { border-color: var(--green); box-shad
   color: var(--text-muted, #a9c1ba);
   line-height: 1.45;
 }
+
+/* Studio: selección persistente y lectura de nombres técnicos */
+.dataset-list { gap: 8px; }
+.dataset-entry, .experiment-entry {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-deep);
+  font-variant-numeric: tabular-nums;
+}
+.dataset-entry { padding: 3px; gap: 0; }
+.dataset-entry .dataset-row { min-width: 0; gap: 5px; padding: 8px; background: transparent; border: 0; }
+.dataset-entry:hover, .experiment-entry:hover { background: var(--surface-raised); }
+.dataset-entry:has(.selected), .map-layer-row.selected:not(.marked-for-removal) {
+  border-color: var(--green-deep);
+  background: color-mix(in srgb, var(--green) 9%, var(--surface-deep));
+  box-shadow: inset 3px 0 var(--green);
+}
+.dataset-row strong, .experiment-row strong, .map-layer-name strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.dataset-row.selected strong, .map-layer-row.selected strong { color: var(--green); -webkit-line-clamp: unset; }
+.dataset-row small, .dataset-row span, .experiment-row .experiment-main > small,
+.map-layer-name small, .map-summary-item span, .map-panel-footer { font-size: 11px; line-height: 1.45; }
+.dataset-row small:not([class]), .experiment-row .experiment-main > small { color: var(--muted-strong); }
+.experiment-entry { padding: 11px; }
+.map-panel, .map-summary-bar { border-radius: 11px; background: var(--surface); }
+.map-panel-heading, .map-summary-item { background: var(--surface-deep); }
+.map-summary-item strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.workspace-grid :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+}
+@media (max-width: 1060px) {
+  .map-overlays:has(.map-layer-inspector) .map-layer-panel { display: none; }
+  .map-overlays .map-layer-inspector { display: block; right: 8px; top: 8px; bottom: auto; max-height: min(75%, calc(100% - 16px)); }
+  .map-overlays .map-layer-panel { max-height: calc(100% - 16px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dataset-entry, .map-layer-row, .experiment-entry { transition: background-color 140ms ease, border-color 140ms ease; }
+}

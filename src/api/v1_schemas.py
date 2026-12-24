@@ -53,6 +53,10 @@ class ProjectCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
 
 
+class ProjectRenameRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+
+
 class ProjectView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -267,7 +271,12 @@ class GeeDriveExportRequest(BaseModel):
     layer_id: int | None = Field(default=None, ge=1)
     reference_year: int = Field(ge=2015, le=2100)
     export_mode: Literal["automatic", "single_file"] = "automatic"
-    feature_contract: Literal["cerezo_sentinel2_50_v1", "cerezo_sentinel2_sentinel1_60_v1"] = "cerezo_sentinel2_50_v1"
+    feature_contract: Literal[
+        "cerezo_sentinel2_50_v1",
+        "cerezo_sentinel2_sentinel1_60_v1",
+        "eurocrops_hemp_sentinel2_7b_v1",
+        "eurocrops_hemp_sentinel2_matros_8b_v1",
+    ] = "cerezo_sentinel2_50_v1"
     feature_suffix: str = Field(default="23", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_-]+$")
     cloud_filter: float = Field(default=30, ge=0, le=100)
     scale: int = Field(default=10, ge=10, le=1000)
@@ -295,7 +304,12 @@ class GeeStackRequest(BaseModel):
     feature_suffix: str = Field(default="23", min_length=1, max_length=16, pattern=r"^[A-Za-z0-9_-]+$")
     cloud_filter: float = Field(default=30, ge=0, le=100)
     scale: int = Field(default=10, ge=10, le=1000)
-    feature_contract: Literal["cerezo_sentinel2_50_v1", "cerezo_sentinel2_sentinel1_60_v1"] = "cerezo_sentinel2_50_v1"
+    feature_contract: Literal[
+        "cerezo_sentinel2_50_v1",
+        "cerezo_sentinel2_sentinel1_60_v1",
+        "eurocrops_hemp_sentinel2_7b_v1",
+        "eurocrops_hemp_sentinel2_matros_8b_v1",
+    ] = "cerezo_sentinel2_50_v1"
 
 
 class GeeDatasetRequest(GeeStackRequest):

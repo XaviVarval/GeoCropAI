@@ -216,6 +216,12 @@ def build_training_report(
             "Polígonos cercanos todavía pueden compartir condiciones; estas métricas no sustituyen la validación de campo independiente.",
             "La calidad de las etiquetas y la cobertura de negativos difíciles condicionan el resultado.",
         ]
+    elif protocol == "stratified_group_holdout_by_spatial_block":
+        limitations = [
+            "Las parcelas del mismo bloque espacial se mantuvieron juntas entre train y test.",
+            "Los bloques pertenecen al cohort de desarrollo EuroCrops; esto no demuestra transferencia a Chile, Cannabis local ni otro sensor.",
+            "La calidad de las etiquetas y la cobertura de controles condicionan el resultado.",
+        ]
     else:
         limitations = [
             "El CSV no contiene un identificador de polígono verificable; la partición por filas puede compartir parcelas entre train y test.",

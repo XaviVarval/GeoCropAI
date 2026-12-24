@@ -25,6 +25,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.models.safe_pickle import safe_pickle_load
 from src.models.portable import CHERRY_FEATURE_CONTRACT, FEATURE_CONTRACTS
+from src.models.feature_contracts import WORLDVIEW3_VNIR_MULTI8, WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES
 
 
 def _plain(value: Any) -> Any:
@@ -115,6 +116,10 @@ def export_bundle(
         or len({name.casefold() for name in feature_names}) != len(feature_names)
     ):
         raise ValueError("Los nombres de features deben ser únicos incluso al ignorar mayúsculas")
+    if contract == WORLDVIEW3_VNIR_MULTI8 and tuple(feature_names) != WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES:
+        raise ValueError(
+            "El contrato WV-3 VNIR Multi-8 requiere las ocho bandas canónicas en su orden exacto."
+        )
 
     algorithm = _algorithm_for(estimator, model_data.get("model_type"))
     threshold = model_data.get("decision_threshold", 0.5)
@@ -130,6 +135,13 @@ def export_bundle(
     if mode == "binary":
         if len(classes) != 2 or positive_label not in classes:
             raise ValueError("El clasificador binario debe declarar dos clases y una clase positiva válida")
+        class_names = class_names if class_names is not None else model_data.get("class_names")
+        if class_names is not None and (
+            not isinstance(class_names, list) or len(class_names) != 2
+            or any(not isinstance(name, str) or not name.strip() or len(name) > 160 for name in class_names)
+            or len(set(class_names)) != len(class_names)
+        ):
+            raise ValueError("Los nombres de clase binarios deben ser dos etiquetas únicas y alineadas con classes_")
     elif mode == "multiclass":
         class_names = class_names if class_names is not None else model_data.get("class_names")
         if (not 2 <= len(classes) <= 256
@@ -196,6 +208,8 @@ def export_bundle(
             manifest["class_names"] = class_names
         else:
             manifest["positive_class_label"] = _plain(positive_label)
+            if class_names is not None:
+                manifest["class_names"] = class_names
         if metrics_path is not None:
             metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
             if not isinstance(metrics, dict):

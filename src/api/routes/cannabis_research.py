@@ -75,8 +75,8 @@ def _authorized_project(db: Session, project_id: int, user: StudioUser) -> Studi
         .filter(StudioProject.id == project_id, StudioProjectMember.user_id == user.id)
         .first()
     )
-    if project is None or "cannabis" not in project.name.casefold():
-        raise HTTPException(status_code=404, detail="Proyecto Cannabis no encontrado")
+    if project is None:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado")
     return project
 
 

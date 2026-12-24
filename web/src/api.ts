@@ -23,7 +23,7 @@ export type Layer = {
   preview_url?: string | null;
 };
 export type ClassificationMode = "binary" | "multiclass";
-export type GeeFeatureContract = "cerezo_sentinel2_50_v1" | "cerezo_sentinel2_sentinel1_60_v1";
+export type GeeFeatureContract = "cerezo_sentinel2_50_v1" | "cerezo_sentinel2_sentinel1_60_v1" | "eurocrops_hemp_sentinel2_7b_v1" | "eurocrops_hemp_sentinel2_matros_8b_v1";
 export type CherryFeatureContract = GeeFeatureContract | "cerezo_sentinel2_50_tessera_128_v1" | "cerezo_sentinel2_sentinel1_60_tessera_128_v1";
 export type Dataset = {
   id: number;
@@ -181,6 +181,9 @@ export function listProjects(token: string) {
 }
 export function createProject(token: string, payload: { name: string; description?: string }) {
   return request<Project>("/api/v1/projects", { method: "POST", body: JSON.stringify(payload) }, token);
+}
+export function renameProject(token: string, projectId: number, name: string) {
+  return request<Project>(`/api/v1/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ name }) }, token);
 }
 export function listLayers(token: string, projectId: number) {
   return request<Layer[]>(`/api/v1/projects/${projectId}/layers`, {}, token);

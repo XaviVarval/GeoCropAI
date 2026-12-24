@@ -19,6 +19,15 @@ from __future__ import annotations
 
 import threading
 
+from src.spectral.eurocrops_proxy import (
+    EUROCROPS_HEMP_CONTRACTS,
+    EUROCROPS_HEMP_S2_7B,
+    EUROCROPS_HEMP_S2_MATROS_8B,
+    MATROS_ANGLE_FEATURE,
+    MATROS_S2A_REFERENCE,
+    S2_BANDS as EUROCROPS_S2_BANDS,
+)
+
 BANDS = ["B2", "B3", "B4", "B5", "B8", "B11", "B12"]
 INDICES = ["NDVI", "NDRE", "EVI"]
 S1_BANDS = ["VV", "VH"]
@@ -27,6 +36,8 @@ SENTINEL2_SENTINEL1_FEATURE_CONTRACT = "cerezo_sentinel2_sentinel1_60_v1"
 FEATURE_CONTRACT_BAND_COUNTS = {
     SENTINEL2_FEATURE_CONTRACT: 50,
     SENTINEL2_SENTINEL1_FEATURE_CONTRACT: 60,
+    EUROCROPS_HEMP_S2_7B: 7,
+    EUROCROPS_HEMP_S2_MATROS_8B: 8,
 }
 
 GEE_OPERATION_LOCK = threading.RLock()  # ee.Initialize() comparte estado por proceso
@@ -220,6 +231,34 @@ def build_multitemporal_stack(
         (ee.Image stack, list[str] feature_names en el mismo orden que las bandas del stack)
     """
     feature_contract_band_count(feature_contract)
+
+    if feature_contract in EUROCROPS_HEMP_CONTRACTS:
+        # EuroCrops was sampled from one June–September growing-season
+        # composite. Keeping that single-window recipe is what makes its CSV
+        # predictors reproducible at GEE stack export / raster inference.
+        start = f"{int(date_reference_year)}-06-01"
+        end = f"{int(date_reference_year)}-10-01"
+        composite = get_composite(aoi, start, end, max_cloud_pct=max_cloud_pct).select(EUROCROPS_S2_BANDS)
+        stack = composite.rename(list(EUROCROPS_S2_BANDS))
+        feature_names = list(EUROCROPS_S2_BANDS)
+        if feature_contract == EUROCROPS_HEMP_S2_MATROS_8B:
+            reference_norm = float(sum(float(value) ** 2 for value in MATROS_S2A_REFERENCE) ** 0.5)
+            dot = None
+            squared_norm = None
+            for band, reference_value in zip(EUROCROPS_S2_BANDS, MATROS_S2A_REFERENCE, strict=True):
+                value = composite.select(band)
+                product = value.multiply(float(reference_value))
+                square = value.pow(2)
+                dot = product if dot is None else dot.add(product)
+                squared_norm = square if squared_norm is None else squared_norm.add(square)
+            sample_norm = squared_norm.sqrt()
+            cosine = dot.divide(sample_norm.multiply(reference_norm)).max(-1).min(1)
+            angle = cosine.acos().multiply(180.0 / 3.141592653589793)
+            angle = angle.rename(MATROS_ANGLE_FEATURE).updateMask(sample_norm.gt(0))
+            stack = stack.addBands(angle)
+            feature_names.append(MATROS_ANGLE_FEATURE)
+        return stack, feature_names
+
     suf = column_suffix(date_reference_year, feature_suffix)
     date_ranges = season_date_ranges(date_reference_year)
 

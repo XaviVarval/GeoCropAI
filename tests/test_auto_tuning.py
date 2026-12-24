@@ -259,6 +259,25 @@ def test_grouped_search_rejects_invalid_actual_folds(monkeypatch, overlap: bool)
         run_auto_tuning("random_forest", X, y, {}, cv_folds=3, groups=groups)
 
 
+def test_auto_tuning_allows_mixed_labels_only_for_explicit_spatial_groups() -> None:
+    rng = np.random.default_rng(27)
+    groups = np.repeat(np.arange(15), 4)
+    y = np.tile(np.asarray([0, 1, 0, 1], dtype="int8"), 15)
+    X = np.column_stack((y + rng.normal(0, 0.1, y.size), rng.normal(size=y.size))).astype("float32")
+
+    with pytest.raises(ValueError, match="Un mismo polygon_id"):
+        run_auto_tuning(
+            "random_forest", X, y, {}, cv_folds=3, search_iterations=1, groups=groups,
+        )
+
+    result = run_auto_tuning(
+        "random_forest", X, y, {}, cv_folds=3, search_iterations=1, groups=groups,
+        allow_mixed_groups=True,
+    )
+    assert result.best_params
+    assert result.cv_folds == 3
+
+
 def test_unavailable_threshold_split_uses_default_and_all_training_data(tmp_path, monkeypatch) -> None:
     frame = pd.DataFrame({
         "signal": np.arange(60, dtype=float),

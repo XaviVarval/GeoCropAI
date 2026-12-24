@@ -13,6 +13,17 @@ CHERRY_S2_50 = "cerezo_sentinel2_50_v1"
 CHERRY_S2_S1_60 = "cerezo_sentinel2_sentinel1_60_v1"
 CHERRY_S2_50_TESSERA_128 = "cerezo_sentinel2_50_tessera_128_v1"
 CHERRY_S2_S1_60_TESSERA_128 = "cerezo_sentinel2_sentinel1_60_tessera_128_v1"
+WORLDVIEW3_VNIR_MULTI8 = "worldview3_vnir_multi8_v1"
+WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES = (
+    "WV3_Coastal",
+    "WV3_Blue",
+    "WV3_Green",
+    "WV3_Yellow",
+    "WV3_Red",
+    "WV3_RedEdge",
+    "WV3_NIR1",
+    "WV3_NIR2",
+)
 
 TESSERA_DIMENSIONS = 128
 TESSERA_FEATURE_NAMES = tuple(f"tessera_{index:03d}" for index in range(TESSERA_DIMENSIONS))
@@ -29,6 +40,7 @@ DEFAULT_METADATA_COLUMNS = frozenset({
     "system:index",
     "especie_original",
     "polygon_id",
+    "spatial_group",
     "source_polygon_id",
     "sample_id",
     "longitude",
@@ -49,6 +61,7 @@ FEATURE_CONTRACT_COUNTS = {
         contract: base_count + TESSERA_DIMENSIONS
         for contract, (_base_contract, base_count) in COMBINED_FEATURE_CONTRACTS.items()
     },
+    WORLDVIEW3_VNIR_MULTI8: len(WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES),
 }
 TESSERA_DATASET_MANIFEST_FORMAT = "geocropai-cherry-tessera-dataset"
 _SHA256_RE = re.compile(r"^[a-fA-F0-9]{64}$")
@@ -92,6 +105,14 @@ def resolve_feature_names(
                 "o Sentinel + TESSERA antes de entrenar."
             )
         return None
+
+    if feature_contract == WORLDVIEW3_VNIR_MULTI8:
+        if tuple(predictor_names) != WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES:
+            raise ValueError(
+                "El perfil WV-3 VNIR Multi-8 requiere exactamente las ocho bandas canónicas "
+                "en orden, sin columnas predictoras adicionales."
+            )
+        return list(WORLDVIEW3_VNIR_MULTI8_FEATURE_NAMES)
 
     if feature_contract in BASE_FEATURE_COUNTS:
         base_count = BASE_FEATURE_COUNTS[feature_contract]

@@ -271,6 +271,7 @@ def run_auto_tuning(
     scoring: str = "f1",
     random_state: int = 42,
     groups: Any | None = None,
+    allow_mixed_groups: bool = False,
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> TuningResult:
     """Fit a bounded randomized CV search for one registered algorithm."""
@@ -296,12 +297,17 @@ def run_auto_tuning(
                 f"no alcanza para {cv_folds} folds estratificados."
             )
     else:
-        group_support = groups_per_class(y_train, groups_array)
+        group_support = groups_per_class(
+            y_train,
+            groups_array,
+            allow_mixed_groups=allow_mixed_groups,
+        )
         effective_cv_folds = min(int(cv_folds), min(group_support.values(), default=0))
         if effective_cv_folds < 3:
+            group_kind = "bloques espaciales" if allow_mixed_groups else "polígonos"
             raise ValueError(
-                "La búsqueda con validación por polígono necesita al menos tres polígonos "
-                "distintos por clase dentro de train. Reduce el tamaño de prueba o añade polígonos."
+                f"La búsqueda con validación por {group_kind} necesita al menos tres {group_kind} "
+                "distintos por clase dentro de train. Reduce el tamaño de prueba o añade grupos."
             )
 
     model = create_model(model_type, **base_params)
